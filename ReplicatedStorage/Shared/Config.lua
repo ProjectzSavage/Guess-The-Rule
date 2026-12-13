@@ -57,6 +57,8 @@ Config.Pads = {
 		ShortenWhenFull = false,
 		PollRate = 0.25,
 		PlayAgainPad = "PvPPad_1",
+		ReturnSpreadSpacing = 3,
+		ReturnCharacterFootprint = 2,
 	},
 	Bots = {
 		DisplayStart = 3,
