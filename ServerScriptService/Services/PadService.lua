@@ -658,7 +658,7 @@ local function pollPads()
 		if state.Mode == "Bots" and state.Owner == player then
 			botPadByPlayer[player] = state.Part
 			if oldPart ~= state.Part then
-				sendBotSetup(player, true)
+				sendBotSetup(player, true, true)
 			end
 		end
 	end
