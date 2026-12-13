@@ -8,6 +8,9 @@ Config.Game = {
 	GreenCount = 4,
 	RedCount = 3,
 	RuleOptionCount = 4,
+	MinValidGridCount = 9,
+	MaxValidGridCount = 13,
+	MinObscurity3GridCount = 3,
 }
 
 Config.Timing = {
@@ -38,6 +41,8 @@ Config.Rarity = {
 	Legendary = "LEGENDARY",
 	None = "NONE",
 	ByObscurity = { "COMMON", "UNCOMMON", "RARE" },
+	MinLegendaryPerRound = 1,
+	MaxLegendaryPerRound = 2,
 }
 
 Config.Pads = {

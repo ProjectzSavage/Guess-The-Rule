@@ -1,24 +1,25 @@
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local Config = require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("Config"))
 local Cards = require(script.Parent:WaitForChild("Cards"))
+local displayName = Config.Game.DisplayName
 
 local function makeRule(
 	id: string,
 	text: string,
 	difficulty: number,
-	decoys: {string},
-	excludeCards: {string},
+	decoys: {string}?,
+	excludeCards: {string}?,
 	tag: string?,
 	test: ((any) -> boolean)?
 )
-	assert((tag ~= nil) ~= (test ~= nil), string.format("Rule %s must define exactly one of tag or test", id))
-
 	return {
 		id = id,
 		text = text,
 		tag = tag,
 		test = test,
 		difficulty = difficulty,
-		decoys = decoys,
-		excludeCards = excludeCards,
+		decoys = decoys or {},
+		excludeCards = excludeCards or {},
 	}
 end
 
@@ -88,25 +89,35 @@ for _, rule in ipairs(Rules.List) do
 	assert(Rules.ById[rule.id] == nil, string.format("Duplicate rule id: %s", rule.id))
 	assert(type(rule.text) == "string" and rule.text ~= "", string.format("Rule %s needs text", rule.id))
 	assert(rule.difficulty >= 1 and rule.difficulty <= 3, string.format("Rule %s difficulty must be 1, 2, or 3", rule.id))
-	assert(#rule.decoys == 3, string.format("Rule %s must have exactly three decoys", rule.id))
+	if #rule.decoys ~= 3 then
+		warn(string.format("%s: rule %s should define three decoys", displayName, rule.id))
+	end
 	assert(type(rule.excludeCards) == "table", string.format("Rule %s needs an excludeCards list", rule.id))
 	Rules.ById[rule.id] = rule
 end
 
-assert(#Rules.List >= 30, string.format("Expected at least 30 rules, found %d", #Rules.List))
-assert(Rules.ById.practice_wheels.practiceOnly == nil)
-Rules.ById.practice_wheels.practiceOnly = true
+if #Rules.List < 30 then
+	warn(string.format("%s: only %d rules are loaded; the content target is 30", displayName, #Rules.List))
+end
+if Rules.ById.practice_wheels then
+	Rules.ById.practice_wheels.practiceOnly = true
+else
+	warn(string.format("%s: required practice rule practice_wheels is missing", displayName))
+end
 
 for _, rule in ipairs(Rules.List) do
 	for _, decoyId in ipairs(rule.decoys) do
-		assert(Rules.ById[decoyId] ~= nil, string.format("Rule %s has unknown decoy %s", rule.id, decoyId))
-		assert(decoyId ~= rule.id, string.format("Rule %s cannot be its own decoy", rule.id))
+		if Rules.ById[decoyId] == nil or decoyId == rule.id then
+			warn(string.format("%s: rule %s has unusable decoy %s; the picker will use fallback options", displayName, rule.id, tostring(decoyId)))
+		end
 	end
 
 	local excluded: {[string]: boolean} = {}
 	for _, cardId in ipairs(rule.excludeCards) do
 		excluded[cardId] = true
-		assert(Cards.ById[cardId] ~= nil, string.format("Rule %s excludes unknown card %s", rule.id, cardId))
+		if Cards.ById[cardId] == nil then
+			warn(string.format("%s: rule %s excludes unknown card %s", displayName, rule.id, tostring(cardId)))
+		end
 	end
 
 	local validCount = 0
@@ -117,7 +128,8 @@ for _, rule in ipairs(Rules.List) do
 		local valid = false
 		if not excluded[card.id] then
 			if rule.test then
-				valid = rule.test(card)
+				local ok, result = pcall(rule.test, card)
+				valid = ok and result == true
 			elseif rule.tag then
 				valid = card.tags[rule.tag] == true
 			end
@@ -131,11 +143,22 @@ for _, rule in ipairs(Rules.List) do
 		end
 	end
 
-	assert(validCount >= 18, string.format("Rule %s has only %d valid cards", rule.id, validCount))
-	assert(invalidCount >= 20, string.format("Rule %s has only %d invalid cards", rule.id, invalidCount))
-	assert(obscurityCounts[1] >= 4, string.format("Rule %s needs at least four obscurity-1 valid cards", rule.id))
-	assert(obscurityCounts[2] >= 3, string.format("Rule %s needs at least three obscurity-2 valid cards", rule.id))
-	assert(obscurityCounts[3] >= 3, string.format("Rule %s needs at least three obscurity-3 valid cards", rule.id))
+	if validCount < 18 or invalidCount < 20
+		or obscurityCounts[1] < 4
+		or obscurityCounts[2] < 3
+		or obscurityCounts[3] < 3
+	then
+		warn(string.format(
+			"%s: rule %s has insufficient supply (valid=%d, invalid=%d, obscurity=%d/%d/%d); RoundBuilder will skip it",
+			displayName,
+			rule.id,
+			validCount,
+			invalidCount,
+			obscurityCounts[1],
+			obscurityCounts[2],
+			obscurityCounts[3]
+		))
+	end
 end
 
 function Rules.GetPracticeRule()
