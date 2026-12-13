@@ -141,13 +141,13 @@ end
 
 local function getParticipantModel(participant: any): Model?
 	local player = participant.Player
-	if typeof(player) == "Instance" and player:IsA("Player") then
-		return player.Character
+	if typeof(player) == "Instance" and player.ClassName == "Player" then
+		return (player :: Player).Character
 	end
 
 	local model = participant.Model
-	if typeof(model) == "Instance" and model:IsA("Model") then
-		return model
+	if typeof(model) == "Instance" and model.ClassName == "Model" then
+		return model :: Model
 	end
 	return nil
 end
@@ -221,8 +221,9 @@ local function addParticipantEntry(state: ArenaState, participant: any, record: 
 	setLabels(record, tostring(participant.Name or ""), "0")
 
 	local player = participant.Player
-	if typeof(player) == "Instance" and player:IsA("Player") then
-		entry.CharacterAddedConnection = player.CharacterAdded:Connect(function(character)
+	if typeof(player) == "Instance" and player.ClassName == "Player" then
+		local typedPlayer = player :: Player
+		entry.CharacterAddedConnection = typedPlayer.CharacterAdded:Connect(function(character)
 			if state.Cleaned or entry.Left then
 				return
 			end
