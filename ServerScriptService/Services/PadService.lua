@@ -36,17 +36,6 @@ type Candidate = {
 	EntryTime: number,
 }
 
-type PadServiceApi = {
-	botCountByPlayer: {[Player]: number},
-	Init: () -> (),
-	SetMatchStarter: (starter: MatchStarter) -> (),
-	ReleasePlayers: (players: {Player}) -> (),
-	ReturnToPad: (players: {Player}, mode: "PvP" | "Bots", botCount: number?) -> (),
-}
-
-local PadService: PadServiceApi = {
-	botCountByPlayer = botCountByPlayer,
-}
 local displayName = Config.Game.DisplayName
 local initialized = false
 local matchStarter: MatchStarter? = nil
@@ -55,6 +44,9 @@ local stateByPart: {[BasePart]: PadState} = {}
 local assignedPadByPlayer: {[Player]: BasePart} = {}
 local botPadByPlayer: {[Player]: BasePart} = {}
 local botCountByPlayer: {[Player]: number} = {}
+local PadService: {[string]: any} = {
+	botCountByPlayer = botCountByPlayer,
+}
 local botSetupVisible: {[Player]: boolean} = {}
 local pendingCharacterConnections: {[Player]: RBXScriptConnection} = {}
 local startBotLimiter = Util.RateLimiter(2)
@@ -311,8 +303,8 @@ local function updateBillboard(state: PadState, now: number)
 		)
 		statusText = if occupied then "Choose your bots" else "Waiting for player"
 		remoteState = "Waiting"
-		remoteCount = if occupied then 1 else 0
-		remoteMaximum = 1
+		remoteCount = if occupied then Config.Pads.Bots.DisplayMax else Config.Pads.Bots.DisplayStart
+		remoteMaximum = Config.Pads.Bots.DisplayMax
 	end
 
 	if state.CountLabel and state.CountLabel.Parent then
@@ -852,8 +844,8 @@ function PadService.ReturnToPad(players: {Player}, mode: "PvP" | "Bots", botCoun
 
 	if mode == "PvP" then
 		local state = findPadByName(Config.Pads.PvP.PlayAgainPad, "PvP")
-		local exitCFrame = getExitCFrame()
 		if not state then
+			local exitCFrame = getExitCFrame()
 			warnPad(string.format("play-again pad %s was not found; returning players to ExitPoint", Config.Pads.PvP.PlayAgainPad))
 			for _, player in ipairs(players) do
 				if player.Parent == Players then
@@ -895,6 +887,7 @@ function PadService.ReturnToPad(players: {Player}, mode: "PvP" | "Bots", botCoun
 		local columns = math.min(#activePlayers, maxColumns)
 		local rows = if columns > 0 then math.ceil(#activePlayers / columns) else 0
 		if rows > maxRows then
+			local exitCFrame = getExitCFrame()
 			warnPad(string.format("play-again pad %s is too small for a non-overlapping return formation", state.Part.Name))
 			for _, player in ipairs(activePlayers) do
 				if exitCFrame then
