@@ -271,6 +271,10 @@ local function assembleRound(
 end
 
 local function tryBuildRule(rule: any, isPractice: boolean): (Round?, string?)
+	if type(rule) ~= "table" or type(rule.id) ~= "string" or type(rule.text) ~= "string" then
+		return nil, "rule is missing a usable id or text"
+	end
+
 	local gameConfig = Config.Game
 	local gridSize = gameConfig.GridSize
 	local greenCount = gameConfig.GreenCount
@@ -431,6 +435,7 @@ local function buildEmergencyRound(isPractice: boolean): Round
 end
 
 function RoundBuilder.Build(usedRuleIds: {[string]: boolean}, isPractice: boolean): Round
+	local usedIds = if type(usedRuleIds) == "table" then usedRuleIds else {}
 	if isPractice then
 		local practiceRule = Rules.GetPracticeRule()
 		if not practiceRule then
@@ -447,7 +452,12 @@ function RoundBuilder.Build(usedRuleIds: {[string]: boolean}, isPractice: boolea
 
 	local candidates: {any} = {}
 	for _, rule in ipairs(Rules.List) do
-		if rule.practiceOnly ~= true and not usedRuleIds[rule.id] then
+		if type(rule) == "table"
+			and type(rule.id) == "string"
+			and type(rule.text) == "string"
+			and rule.practiceOnly ~= true
+			and not usedIds[rule.id]
+		then
 			table.insert(candidates, rule)
 		end
 	end
@@ -463,7 +473,12 @@ function RoundBuilder.Build(usedRuleIds: {[string]: boolean}, isPractice: boolea
 
 	local unusedRules: {any} = {}
 	for _, rule in ipairs(Rules.List) do
-		if rule.practiceOnly ~= true and not usedRuleIds[rule.id] then
+		if type(rule) == "table"
+			and type(rule.id) == "string"
+			and type(rule.text) == "string"
+			and rule.practiceOnly ~= true
+			and not usedIds[rule.id]
+		then
 			table.insert(unusedRules, rule)
 		end
 	end
@@ -471,7 +486,11 @@ function RoundBuilder.Build(usedRuleIds: {[string]: boolean}, isPractice: boolea
 	if #unusedRules == 0 then
 		warnContent("no unused normal rules remain; trying an existing rule as a recovery fallback")
 		for _, rule in ipairs(Rules.List) do
-			if rule.practiceOnly ~= true then
+			if type(rule) == "table"
+				and type(rule.id) == "string"
+				and type(rule.text) == "string"
+				and rule.practiceOnly ~= true
+			then
 				table.insert(unusedRules, rule)
 			end
 		end
