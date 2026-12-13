@@ -1,8 +1,3 @@
--- SCRIPT NAME: MatchService
--- SCRIPT TYPE: ModuleScript
--- EXACT LOCATION: ServerScriptService.Services.MatchService
---!strict
-
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
@@ -12,7 +7,6 @@ local Remotes = require(Shared:WaitForChild("Remotes"))
 local Util = require(Shared:WaitForChild("Util"))
 local ArenaService = require(script.Parent:WaitForChild("ArenaService"))
 local BotService = require(script.Parent:WaitForChild("BotService"))
-local ContentValidator = require(script.Parent:WaitForChild("ContentValidator"))
 local Match = require(script.Parent:WaitForChild("Match"))
 local PadService = require(script.Parent:WaitForChild("PadService"))
 local PillarService = require(script.Parent:WaitForChild("PillarService"))
@@ -506,18 +500,14 @@ function MatchService.Init()
 	end
 	initialized = true
 
-	Remotes.Init()
 	remotes.Notify = Remotes.Get("Notify")
 	remotes.MatchEnded = Remotes.Get("MatchEnded")
 	remotes.CardLockAck = Remotes.Get("CardLockAck")
 	remotes.RuleLockAck = Remotes.Get("RuleLockAck")
 
-	ContentValidator.Run()
-	ArenaService.Init()
 	PadService.SetMatchStarter(function(mode: string, players: {Player}, botCount: number?)
 		MatchService.StartMatch(mode, players, botCount)
 	end)
-	PadService.Init()
 
 	local lockRemote = Remotes.Get("LockCard")
 	local ruleRemote = Remotes.Get("SubmitRule")
