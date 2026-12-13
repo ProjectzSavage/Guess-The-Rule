@@ -1,3 +1,7 @@
+-- SCRIPT NAME: Rules
+-- SCRIPT TYPE: ModuleScript
+-- EXACT LOCATION: ServerStorage.Content.Rules
+
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local Config = require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("Config"))
 local Cards = require(script.Parent:WaitForChild("Cards"))

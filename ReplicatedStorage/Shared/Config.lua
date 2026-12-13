@@ -1,3 +1,6 @@
+-- SCRIPT NAME: Config
+-- SCRIPT TYPE: ModuleScript
+-- EXACT LOCATION: ReplicatedStorage.Shared.Config
 
 local Config: {[string]: any} = {}
 
@@ -61,6 +64,12 @@ Config.Pads = {
 	},
 }
 
+--[[
+Absolute pillar-height math:
+0 points = 4 studs.
+100 points = 4 + 100 * (26 / 700) ≈ 7.714 studs.
+700 points = 4 + 700 * (26 / 700) = 30 studs.
+]]
 Config.Pillars = {
 	BaseHeight = 4,
 	MaxHeight = 30,
