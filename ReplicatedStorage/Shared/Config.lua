@@ -22,6 +22,13 @@ Config.Timing = {
 	RuleTime = 12,
 	RevealTime = 9,
 	PodiumTime = 20,
+	PracticePickBonus = 10,
+	ArenaRetryInterval = 2,
+	ArenaAcquireTimeout = 20,
+}
+
+Config.Network = {
+	RemoteRateLimit = 0.1,
 }
 
 Config.Scoring = {
