@@ -41,11 +41,13 @@ local CardView = loadController("CardView")
 local CameraController = loadController("CameraController")
 local SoundController = loadController("SoundController")
 local UIController = loadController("UIController")
+local PadUI = loadController("PadUI")
 local controllers = {
 	CardView = CardView,
 	CameraController = CameraController,
 	SoundController = SoundController,
 	UIController = UIController,
+	PadUI = PadUI,
 }
 
 for name, controller in pairs(controllers) do
@@ -60,7 +62,12 @@ end
 
 if UIController and controllers.UIController then
 	if type(UIController.SetDependencies) == "function" then
-		UIController.SetDependencies(CardView, SoundController)
+		UIController.SetDependencies(controllers.CardView, controllers.SoundController)
+	end
+end
+if PadUI and controllers.PadUI then
+	if type(PadUI.SetUIController) == "function" then
+		PadUI.SetUIController(controllers.UIController)
 	end
 end
 
@@ -99,6 +106,9 @@ end
 if UIController and controllers.UIController and type(UIController.SetRemotes) == "function" then
 	UIController.SetRemotes(remotes)
 end
+if PadUI and controllers.PadUI and type(PadUI.SetRemotes) == "function" then
+	PadUI.SetRemotes(remotes)
+end
 
 local function route(remoteName, callback)
 	local remote = remotes[remoteName]
@@ -114,10 +124,11 @@ local function route(remoteName, callback)
 end
 
 if UIController and controllers.UIController then
-	route("PadStatus", UIController.OnPadStatus)
-	route("BotSetup", UIController.OnBotSetup)
 	route("MatchStarted", function(payload)
 		UIController.OnMatchStarted(payload)
+		if PadUI and controllers.PadUI then
+			PadUI.OnMatchStarted(payload)
+		end
 		if CameraController and controllers.CameraController then
 			CameraController.OnMatchStarted(payload)
 		end
@@ -132,11 +143,20 @@ if UIController and controllers.UIController then
 	route("PodiumShow", UIController.OnPodiumShow)
 	route("MatchEnded", function(payload)
 		UIController.OnMatchEnded(payload)
+		if PadUI and controllers.PadUI then
+			PadUI.OnMatchEnded(payload)
+		end
 		if CameraController and controllers.CameraController then
 			CameraController.OnMatchEnded(payload)
 		end
 	end)
 	route("Notify", UIController.OnNotify)
+end
+
+
+if PadUI and controllers.PadUI then
+	route("PadStatus", PadUI.OnPadStatus)
+	route("BotSetup", PadUI.OnBotSetup)
 end
 
 print(string.format("%s client ready", displayName))

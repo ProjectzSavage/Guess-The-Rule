@@ -2,7 +2,6 @@
 -- SCRIPT TYPE: ModuleScript
 -- EXACT LOCATION: StarterPlayer.StarterPlayerScripts.Controllers.UIController
 
-local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local TweenService = game:GetService("TweenService")
 
@@ -10,7 +9,6 @@ local Shared = ReplicatedStorage:WaitForChild("Shared")
 local Config = require(Shared:WaitForChild("Config"))
 local UIController = {}
 
-local player = Players.LocalPlayer
 local gui: ScreenGui? = nil
 local cardView: any = nil
 local soundController: any = nil
@@ -25,9 +23,6 @@ local matchData: {[string]: any}? = nil
 local currentRound: {[string]: any}? = nil
 local selectedCardId: string? = nil
 local selectedOptionId: string? = nil
-local botCount = Config.Bots.DefaultBots
-local botMinimum = Config.Bots.MinBots
-local botMaximum = Config.Bots.MaxBots
 local hasLockedCard = false
 local hasChosenRule = false
 local cardLockPending = false
@@ -256,32 +251,11 @@ local function bindButton(names: {string}, callback: (GuiButton) -> ())
 end
 
 local function bindActionButtons()
-	bindButton({ "StartBotMatchButton", "StartBotsButton", "BotStartButton" }, function()
-		if screenState ~= "BotSetup" then
-			return
-		end
-		playSound("Click")
-		UIController.PadUI.StartBotMatch(botCount)
-	end)
-	bindButton({ "LeavePadButton", "LeavePad" }, function()
-		playSound("Click")
-		UIController.PadUI.LeavePad()
-	end)
 	bindButton({ "LockCardButton", "ConfirmCardButton" }, function()
 		if screenState == "Pick" and not hasLockedCard and selectedCardId then
 			UIController.RoundUI.LockCard(selectedCardId)
 			playSound("Lock")
 		end
-	end)
-	bindButton({ "BotCountMinus", "BotsMinus", "DecreaseBotsButton" }, function()
-		botCount = math.max(botMinimum, botCount - 1)
-		UIController.UpdateBotCount()
-		playSound("Click")
-	end)
-	bindButton({ "BotCountPlus", "BotsPlus", "IncreaseBotsButton" }, function()
-		botCount = math.min(botMaximum, botCount + 1)
-		UIController.UpdateBotCount()
-		playSound("Click")
 	end)
 	bindButton({ "SkipPracticeButton", "SkipPractice" }, function(button)
 		if screenState ~= "Reveal" or not currentRound or currentRound.isPractice ~= true or practiceSkipSent then
@@ -363,12 +337,6 @@ local function optionButtons(): {GuiButton}
 	return result
 end
 
-function UIController.UpdateBotCount()
-	botCount = math.clamp(botCount, botMinimum, botMaximum)
-	setText({ "BotCountLabel", "BotsCount", "SelectedBotCount" }, tostring(botCount))
-	setText({ "BotSummaryLabel", "BotSummary" }, string.format("YOU + %d BOTS = %d PLAYERS", botCount, botCount + 1))
-end
-
 function UIController.SetDependencies(cardViewModule: any, soundControllerModule: any)
 	cardView = cardViewModule
 	soundController = soundControllerModule
@@ -376,19 +344,6 @@ end
 
 function UIController.SetRemotes(remoteMap: {[string]: RemoteEvent})
 	remotes = remoteMap
-	UIController.PadUI.Remotes = remoteMap
-	UIController.RoundUI.Remotes = remoteMap
-	UIController.RevealUI.Remotes = remoteMap
-	UIController.PodiumUI.Remotes = remoteMap
-end
-
-UIController.PadUI = {}
-function UIController.PadUI.StartBotMatch(count: number)
-	botCount = math.clamp(count, botMinimum, botMaximum)
-	sendServer("StartBotMatch", { botCount = botCount })
-end
-function UIController.PadUI.LeavePad()
-	sendServer("LeavePad")
 end
 
 UIController.RoundUI = {}
@@ -440,46 +395,6 @@ function UIController.Init(screenGui: ScreenGui)
 			object.Text = Config.Game.DisplayName
 		end
 	end
-	UIController.UpdateBotCount()
-end
-
-function UIController.OnPadStatus(payload: {[string]: any})
-	if type(payload) ~= "table" then
-		return
-	end
-	if payload.state == "Hidden" then
-		if not matchData then
-			UIController.Show("Lobby")
-		end
-		setVisible({ "PadStatusPanel", "PadBillboardPanel" }, false)
-		return
-	end
-	UIController.Show("Pad")
-	setVisible({ "PadStatusPanel", "PadBillboardPanel" }, true)
-	setText({ "PadCountLabel", "PadCount", "CountLabel" }, string.format("%d/%d players", tonumber(payload.count) or 0, tonumber(payload.max) or 0))
-	if payload.state == "Countdown" and type(payload.endsAt) == "number" then
-		setText({ "PadStatusLabel", "PadStatusText", "StatusLabel" }, "Starting")
-		UIController.StartTimer(payload.endsAt)
-	else
-		setText({ "PadStatusLabel", "PadStatusText", "StatusLabel" }, "Waiting")
-	end
-end
-
-function UIController.OnBotSetup(payload: {[string]: any})
-	if type(payload) ~= "table" then
-		return
-	end
-	if payload.show ~= true then
-		if screenState == "BotSetup" and not matchData then
-			UIController.Show("Lobby")
-		end
-		return
-	end
-	botMinimum = math.max(1, math.floor(tonumber(payload.minBots) or Config.Bots.MinBots))
-	botMaximum = math.max(botMinimum, math.floor(tonumber(payload.maxBots) or Config.Bots.MaxBots))
-	botCount = math.clamp(math.floor(tonumber(payload.defaultBots) or Config.Bots.DefaultBots), botMinimum, botMaximum)
-	UIController.UpdateBotCount()
-	UIController.Show("BotSetup")
 end
 
 function UIController.OnMatchStarted(payload: {[string]: any})
