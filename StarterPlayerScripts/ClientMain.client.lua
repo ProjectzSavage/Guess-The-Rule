@@ -1,0 +1,142 @@
+-- SCRIPT NAME: ClientMain
+-- SCRIPT TYPE: LocalScript
+-- EXACT LOCATION: StarterPlayer.StarterPlayerScripts.ClientMain
+
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+
+local player = Players.LocalPlayer
+local shared = ReplicatedStorage:WaitForChild("Shared")
+local Config = require(shared:WaitForChild("Config"))
+local Remotes = require(shared:WaitForChild("Remotes"))
+local displayName = Config.Game.DisplayName
+local controllersFolder = script.Parent:WaitForChild("Controllers")
+
+local function loadController(moduleName)
+	local moduleScript = controllersFolder:FindFirstChild(moduleName)
+	if not moduleScript or not moduleScript:IsA("ModuleScript") then
+		warn(string.format("%s: missing client controller %s", displayName, moduleName))
+		return nil
+	end
+
+	local ok, result = pcall(require, moduleScript)
+	if not ok then
+		warn(string.format("%s: could not load %s: %s", displayName, moduleName, tostring(result)))
+		return nil
+	end
+	if type(result) ~= "table" or type(result.Init) ~= "function" then
+		warn(string.format("%s: %s must return a table with Init(gui)", displayName, moduleName))
+		return nil
+	end
+	return result
+end
+
+local gui = player:WaitForChild("PlayerGui"):WaitForChild("GuessTheRuleGui", 30)
+if not gui or not gui:IsA("ScreenGui") then
+	warn(string.format("%s: PlayerGui.GuessTheRuleGui was not found; client startup stopped", displayName))
+	return
+end
+
+local CardView = loadController("CardView")
+local CameraController = loadController("CameraController")
+local SoundController = loadController("SoundController")
+local UIController = loadController("UIController")
+local controllers = {
+	CardView = CardView,
+	CameraController = CameraController,
+	SoundController = SoundController,
+	UIController = UIController,
+}
+
+for name, controller in pairs(controllers) do
+	if controller then
+		local ok, failure = pcall(controller.Init, gui)
+		if not ok then
+			warn(string.format("%s: %s.Init failed: %s", displayName, name, tostring(failure)))
+			controllers[name] = nil
+		end
+	end
+end
+
+if UIController and controllers.UIController then
+	if type(UIController.SetDependencies) == "function" then
+		UIController.SetDependencies(CardView, SoundController)
+	end
+end
+
+local remoteNames = {
+	"PadStatus",
+	"BotSetup",
+	"MatchStarted",
+	"RoundStart",
+	"CardLockAck",
+	"RuleOptions",
+	"RuleLockAck",
+	"PickProgress",
+	"RoundReveal",
+	"ScoreUpdate",
+	"PodiumShow",
+	"MatchEnded",
+	"Notify",
+	"StartBotMatch",
+	"LeavePad",
+	"LockCard",
+	"SubmitRule",
+	"PlayAgainChoice",
+	"SkipPractice",
+}
+
+local remotes = {}
+for _, remoteName in ipairs(remoteNames) do
+	local ok, remote = pcall(Remotes.Get, remoteName)
+	if ok and remote then
+		remotes[remoteName] = remote
+	else
+		warn(string.format("%s: remote %s is unavailable: %s", displayName, remoteName, tostring(remote)))
+	end
+end
+
+if UIController and controllers.UIController and type(UIController.SetRemotes) == "function" then
+	UIController.SetRemotes(remotes)
+end
+
+local function route(remoteName, callback)
+	local remote = remotes[remoteName]
+	if not remote then
+		return
+	end
+	remote.OnClientEvent:Connect(function(payload)
+		local ok, failure = pcall(callback, payload)
+		if not ok then
+			warn(string.format("%s: handling %s failed: %s", displayName, remoteName, tostring(failure)))
+		end
+	end)
+end
+
+if UIController and controllers.UIController then
+	route("PadStatus", UIController.OnPadStatus)
+	route("BotSetup", UIController.OnBotSetup)
+	route("MatchStarted", function(payload)
+		UIController.OnMatchStarted(payload)
+		if CameraController and controllers.CameraController then
+			CameraController.OnMatchStarted(payload)
+		end
+	end)
+	route("RoundStart", UIController.OnRoundStart)
+	route("CardLockAck", UIController.OnCardLockAck)
+	route("RuleOptions", UIController.OnRuleOptions)
+	route("RuleLockAck", UIController.OnRuleLockAck)
+	route("PickProgress", UIController.OnPickProgress)
+	route("RoundReveal", UIController.OnRoundReveal)
+	route("ScoreUpdate", UIController.OnScoreUpdate)
+	route("PodiumShow", UIController.OnPodiumShow)
+	route("MatchEnded", function(payload)
+		UIController.OnMatchEnded(payload)
+		if CameraController and controllers.CameraController then
+			CameraController.OnMatchEnded(payload)
+		end
+	end)
+	route("Notify", UIController.OnNotify)
+end
+
+print(string.format("%s client ready", displayName))
