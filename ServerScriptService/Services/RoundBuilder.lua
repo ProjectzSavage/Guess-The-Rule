@@ -121,15 +121,17 @@ local function buildRuleOptions(rule: any, isPractice: boolean): {{id: string, t
 	local decoyCandidates: {any} = {}
 
 	if type(rule.decoys) == "table" then
-		for _, decoyId in ipairs(rule.decoys) do
-			local decoy = Rules.ById[decoyId]
-			if decoy
-				and decoy.id ~= rule.id
-				and not selectedIds[decoy.id]
-				and (isPractice or decoy.practiceOnly ~= true)
-			then
-				selectedIds[decoy.id] = true
-				table.insert(decoyCandidates, decoy)
+		for _, rawDecoyId in ipairs(rule.decoys) do
+			if type(rawDecoyId) == "string" then
+				local decoy = Rules.ById[rawDecoyId]
+				if decoy
+					and decoy.id ~= rule.id
+					and not selectedIds[decoy.id]
+					and (isPractice or decoy.practiceOnly ~= true)
+				then
+					selectedIds[decoy.id] = true
+					table.insert(decoyCandidates, decoy)
+				end
 			end
 		end
 	end
@@ -403,7 +405,7 @@ local function buildEmergencyRound(isPractice: boolean): Round
 
 	local syntheticRule: any
 	if isPractice then
-		syntheticRule = Rules.GetPracticeRule() or {
+		syntheticRule = Rules.ById["practice_wheels"] or {
 			id = "practice_wheels",
 			text = "Has wheels",
 			decoys = {},
@@ -437,7 +439,7 @@ end
 function RoundBuilder.Build(usedRuleIds: {[string]: boolean}, isPractice: boolean): Round
 	local usedIds = if type(usedRuleIds) == "table" then usedRuleIds else {}
 	if isPractice then
-		local practiceRule = Rules.GetPracticeRule()
+		local practiceRule = Rules.ById["practice_wheels"]
 		if not practiceRule then
 			warnContent("required practice_wheels rule is missing; using the fixed emergency practice rule")
 			return buildEmergencyRound(true)

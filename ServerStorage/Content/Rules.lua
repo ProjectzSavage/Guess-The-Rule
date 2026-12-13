@@ -175,4 +175,4 @@ for _, rule in ipairs(Rules.List) do
 	end
 end
 
-return Rules
+return Rules :: RulesModule
