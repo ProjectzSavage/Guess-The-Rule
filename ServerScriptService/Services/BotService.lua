@@ -135,7 +135,7 @@ local function applyOptionalAppearance(model: Model)
 
 	pcall(function()
 		humanoid:ApplyDescriptionAsync(description :: HumanoidDescription)
-	end)
+	end);
 	(description :: HumanoidDescription):Destroy()
 end
 
