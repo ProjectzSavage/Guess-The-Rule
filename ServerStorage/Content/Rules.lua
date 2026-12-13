@@ -84,9 +84,19 @@ local ruleList: {any} = {
 	makeRule("practice_wheels", "Has wheels", 1, { "rule_vehicle", "rule_metal", "rule_round" }, {}, "wheels"),
 }
 
-local Rules: { List: {any}, ById: {[string]: any} } = {
+type RulesModule = {
+	List: {any},
+	ById: {[string]: any},
+	GetPracticeRule: () -> any?,
+}
+
+local Rules: RulesModule
+Rules = {
 	List = ruleList,
 	ById = {},
+	GetPracticeRule = function(): any?
+		return Rules.ById.practice_wheels
+	end,
 }
 
 for _, rule in ipairs(Rules.List) do
@@ -163,10 +173,6 @@ for _, rule in ipairs(Rules.List) do
 			obscurityCounts[3]
 		))
 	end
-end
-
-function Rules.GetPracticeRule()
-	return Rules.ById.practice_wheels
 end
 
 return Rules

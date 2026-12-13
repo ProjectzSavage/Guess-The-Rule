@@ -14,6 +14,13 @@ Worked scoring examples with the configured values:
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local Config = require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("Config"))
 
+type StandingSortItem = {
+	id: string,
+	name: string,
+	isBot: boolean,
+	score: number,
+}
+
 local ScoringService = {}
 local displayName = Config.Game.DisplayName
 
@@ -150,7 +157,7 @@ function ScoringService.Resolve(round: any, participants: {any}, isPractice: boo
 end
 
 function ScoringService.GetStandings(participants: {any}): {{id: string, name: string, isBot: boolean, score: number, rank: number}}
-	local sorted: {any} = {}
+	local sorted: {StandingSortItem} = {}
 	for _, participant in ipairs(participants) do
 		local score = if type(participant.Score) == "number" then participant.Score else 0
 		table.insert(sorted, {
@@ -161,7 +168,7 @@ function ScoringService.GetStandings(participants: {any}): {{id: string, name: s
 		})
 	end
 
-	table.sort(sorted, function(left, right)
+	table.sort(sorted, function(left: StandingSortItem, right: StandingSortItem): boolean
 		if left.score ~= right.score then
 			return left.score > right.score
 		end
