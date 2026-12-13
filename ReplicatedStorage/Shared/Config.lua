@@ -76,6 +76,9 @@ Config.Pillars = {
 	MaxScore = Config.Game.MaxScore,
 	StudsPerPoint = (30 - 4) / Config.Game.MaxScore,
 	GrowTime = 1.6,
+	HighlightDuration = 2,
+	WinnerColor = Color3.fromRGB(255, 215, 0),
+	LeftNameTagColor = Color3.fromRGB(145, 145, 145),
 }
 
 Config.Bots = {
