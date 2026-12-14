@@ -1,7 +1,3 @@
--- SCRIPT NAME: UIController
--- SCRIPT TYPE: ModuleScript
--- EXACT LOCATION: StarterPlayer.StarterPlayerScripts.Controllers.UIController
-
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local TweenService = game:GetService("TweenService")
 
@@ -10,28 +6,16 @@ local Config = require(Shared:WaitForChild("Config"))
 local UIController = {}
 
 local gui: ScreenGui? = nil
-local cardView: any = nil
 local soundController: any = nil
 local remotes: {[string]: RemoteEvent} = {}
 local screens: {[string]: GuiObject} = {}
 local connections: {RBXScriptConnection} = {}
-local cardConnections: {RBXScriptConnection} = {}
-local optionConnections: {RBXScriptConnection} = {}
-local cards: {any} = {}
 local screenState = "Lobby"
-local matchData: {[string]: any}? = nil
 local currentRound: {[string]: any}? = nil
-local selectedCardId: string? = nil
-local selectedOptionId: string? = nil
-local hasLockedCard = false
-local hasChosenRule = false
-local cardLockPending = false
-local ruleSubmitPending = false
 local practiceSkipSent = false
 local timerToken = 0
 local toastToken = 0
 local toastTween: Tween? = nil
-local roundToken = 0
 local localParticipantId: string? = nil
 
 local phaseAliases = {
@@ -102,16 +86,6 @@ local function sendServer(remoteName: string, ...): boolean
 	end
 	remote:FireServer(...)
 	return true
-end
-
-local function cancelCards()
-	clearConnections(cardConnections)
-	for _, card in ipairs(cards) do
-		if card and type(card.Destroy) == "function" then
-			card:Destroy()
-		end
-	end
-	table.clear(cards)
 end
 
 local function findScreen(name: string): GuiObject?
@@ -251,12 +225,6 @@ local function bindButton(names: {string}, callback: (GuiButton) -> ())
 end
 
 local function bindActionButtons()
-	bindButton({ "LockCardButton", "ConfirmCardButton" }, function()
-		if screenState == "Pick" and not hasLockedCard and selectedCardId then
-			UIController.RoundUI.LockCard(selectedCardId)
-			playSound("Lock")
-		end
-	end)
 	bindButton({ "SkipPracticeButton", "SkipPractice" }, function(button)
 		if screenState ~= "Reveal" or not currentRound or currentRound.isPractice ~= true or practiceSkipSent then
 			return
@@ -281,81 +249,12 @@ local function bindActionButtons()
 	end)
 end
 
-local function renderCards(cardDtos: any, containerNames: {string}, interactive: boolean)
-	if not cardView or type(cardView.Create) ~= "function" or type(cardDtos) ~= "table" then
-		return
-	end
-	local container = findNamed(gui, containerNames)
-	if not container or not container:IsA("GuiObject") then
-		return
-	end
-	for _, dto in ipairs(cardDtos) do
-		local card = cardView.Create(dto, container, { clickable = interactive })
-		if card then
-			table.insert(cards, card)
-			if interactive and card.Clicked then
-				table.insert(cardConnections, card.Clicked:Connect(function(cardId: string)
-					if screenState ~= "Pick" or hasLockedCard or type(cardId) ~= "string" then
-					return
-					end
-				selectedCardId = cardId
-				for _, item in ipairs(cards) do
-					if item.CardId == cardId then
-						item:SetSelected(true)
-				else
-						item:SetSelected(false)
-				end
-				end
-				playSound("Click")
-				setText({ "SelectedCardName", "SelectedCardLabel" }, tostring(dto.name or ""))
-			end))
-			end
-		end
-	end
-end
-
-local function clearOptionConnections()
-	clearConnections(optionConnections)
-end
-
-local function optionButtons(): {GuiButton}
-	local result = {}
-	if not gui then
-		return result
-	end
-	for index = 1, Config.Game.RuleOptionCount do
-		local candidates = {
-			"RuleOption" .. index,
-			"Option" .. index,
-			"RuleButton" .. index,
-		}
-		local object = findNamed(gui, candidates)
-		if object and object:IsA("GuiButton") then
-			table.insert(result, object)
-		end
-	end
-	return result
-end
-
-function UIController.SetDependencies(cardViewModule: any, soundControllerModule: any)
-	cardView = cardViewModule
+function UIController.SetDependencies(_cardViewModule: any, soundControllerModule: any)
 	soundController = soundControllerModule
 end
 
 function UIController.SetRemotes(remoteMap: {[string]: RemoteEvent})
 	remotes = remoteMap
-end
-
-UIController.RoundUI = {}
-function UIController.RoundUI.LockCard(cardId: string)
-	if not hasLockedCard and not cardLockPending and type(cardId) == "string" then
-		cardLockPending = sendServer("LockCard", { cardId = cardId })
-	end
-end
-function UIController.RoundUI.SubmitRule(optionId: string)
-	if not hasChosenRule and not ruleSubmitPending and type(optionId) == "string" then
-		ruleSubmitPending = sendServer("SubmitRule", { optionId = optionId })
-	end
 end
 
 UIController.RevealUI = {}
@@ -375,8 +274,6 @@ end
 
 function UIController.Init(screenGui: ScreenGui)
 	clearConnections(connections)
-	clearOptionConnections()
-	cancelCards()
 	table.clear(screens)
 	gui = screenGui
 	gui.Enabled = true
@@ -401,153 +298,10 @@ function UIController.OnMatchStarted(payload: {[string]: any})
 	if type(payload) ~= "table" then
 		return
 	end
-	matchData = payload
 	localParticipantId = if type(payload.you) == "string" then payload.you else nil
-	hasLockedCard = false
-	hasChosenRule = false
-	cardLockPending = false
-	ruleSubmitPending = false
 	UIController.Show("Intro")
 	setText({ "MatchTitle", "ArenaLabel" }, string.format("%s — %s", Config.Game.DisplayName, tostring(payload.arenaName or "")))
 	playSound("Click")
-end
-
-function UIController.OnRoundStart(payload: {[string]: any})
-	if type(payload) ~= "table" then
-		return
-	end
-	roundToken += 1
-	local thisRoundToken = roundToken
-	currentRound = payload
-	selectedCardId = nil
-	selectedOptionId = nil
-	hasLockedCard = false
-	hasChosenRule = false
-	cardLockPending = false
-	ruleSubmitPending = false
-	practiceSkipSent = false
-	cancelCards()
-	clearOptionConnections()
-
-	local roundLabel = if payload.isPractice == true then "PRACTICE" else string.format("Round %d/%d", tonumber(payload.round) or 0, tonumber(payload.totalRounds) or Config.Game.TotalRounds)
-	setText({ "RoundLabel", "RoundTitle" }, roundLabel)
-	setText({ "PhaseLabel", "PracticeLabel" }, if payload.isPractice == true then "PRACTICE" else "GET READY")
-	renderCards(payload.green, { "GreenCards", "GreenCardContainer" }, false)
-	renderCards(payload.red, { "RedCards", "RedCardContainer" }, false)
-	renderCards(payload.grid, { "CardGrid", "GridContainer", "Grid" }, true)
-	UIController.Show("Intro")
-	if type(payload.introEndsAt) == "number" then
-		UIController.StartTimer(payload.introEndsAt)
-	end
-	if type(payload.introEndsAt) == "number" and type(payload.pickEndsAt) == "number" then
-		task.spawn(function()
-			while thisRoundToken == roundToken and workspace:GetServerTimeNow() < payload.introEndsAt do
-				task.wait(math.min(0.1, payload.introEndsAt - workspace:GetServerTimeNow()))
-			end
-			if thisRoundToken ~= roundToken or screenState ~= "Intro" then
-				return
-			end
-			UIController.Show("Pick")
-			setText({ "PhaseLabel", "PracticeLabel" }, "PICK A CARD")
-			UIController.StartTimer(payload.pickEndsAt)
-		end)
-	end
-end
-
-function UIController.OnCardLockAck(payload: {[string]: any})
-	if type(payload) ~= "table" then
-		return
-	end
-	cardLockPending = false
-	if payload.ok == true then
-		hasLockedCard = true
-		if type(payload.cardId) == "string" then
-			selectedCardId = payload.cardId
-		end
-		playSound("Lock")
-		for _, card in ipairs(cards) do
-			card:SetState(if card.CardId == selectedCardId then "Locked" else "Dim")
-		end
-		setText({ "PickStatusLabel", "PhaseLabel" }, "CARD LOCKED")
-	else
-		hasLockedCard = false
-		UIController.Toast(string.format("%s: card could not be locked", Config.Game.DisplayName))
-	end
-end
-
-function UIController.OnRuleOptions(payload: {[string]: any})
-	if type(payload) ~= "table" then
-		return
-	end
-	UIController.Show("Rule")
-	setText({ "PhaseLabel", "RulePromptLabel" }, "WHICH RULE FITS?")
-	selectedOptionId = nil
-	hasChosenRule = false
-	if type(payload.endsAt) == "number" then
-		UIController.StartTimer(payload.endsAt)
-	end
-	if payload.lockedCard then
-		setText({ "LockedCardName", "SelectedCardName" }, tostring(payload.lockedCard.name or ""))
-		setText({ "LockedCardIcon", "SelectedCardIcon" }, tostring(payload.lockedCard.icon or ""))
-	end
-	clearOptionConnections()
-	local options = payload.options
-	if type(options) ~= "table" then
-		return
-	end
-	local buttons = optionButtons()
-	for index, button in ipairs(buttons) do
-		local option = options[index]
-		if option then
-			button.Visible = true
-			button.Active = true
-			button.AutoButtonColor = true
-			button:SetAttribute("OptionId", option.id)
-			button:SetAttribute("OptionText", option.text)
-			if button:IsA("TextButton") then
-				button.Text = tostring(option.text)
-			else
-				local textLabel = button:FindFirstChildWhichIsA("TextLabel", true)
-				if textLabel then
-					textLabel.Text = tostring(option.text)
-				end
-			end
-			table.insert(optionConnections, button.Activated:Connect(function()
-				if screenState ~= "Rule" or hasChosenRule then
-					return
-				end
-				selectedOptionId = option.id
-				UIController.RoundUI.SubmitRule(option.id)
-				playSound("Click")
-			end))
-		else
-			button.Visible = false
-		end
-	end
-end
-
-function UIController.OnRuleLockAck(payload: {[string]: any})
-	if type(payload) ~= "table" then
-		return
-	end
-	ruleSubmitPending = false
-	if payload.ok == true then
-		hasChosenRule = true
-		playSound("Lock")
-		for _, button in ipairs(optionButtons()) do
-			button.Active = false
-			button.AutoButtonColor = false
-		end
-	else
-		selectedOptionId = nil
-		UIController.Toast(string.format("%s: rule choice could not be submitted", Config.Game.DisplayName))
-	end
-end
-
-function UIController.OnPickProgress(payload: {[string]: any})
-	if type(payload) == "table" then
-		setText({ "PickProgressLabel", "LockedCountLabel" }, string.format("%d/%d locked", tonumber(payload.locked) or 0, tonumber(payload.total) or 0))
-	end
 end
 
 function UIController.OnRoundReveal(payload: {[string]: any})
@@ -555,6 +309,7 @@ function UIController.OnRoundReveal(payload: {[string]: any})
 		return
 	end
 	currentRound = payload
+	practiceSkipSent = false
 	UIController.Show("Reveal")
 	setText({ "PhaseLabel", "RevealTitle" }, if payload.isPractice == true then "PRACTICE - no points" else "ROUND REVEAL")
 	setText({ "CorrectRuleLabel", "RuleTextLabel" }, tostring(payload.ruleText or ""))
@@ -627,15 +382,10 @@ function UIController.OnPodiumShow(payload: {[string]: any})
 end
 
 function UIController.OnMatchEnded(_payload: any?)
-	roundToken += 1
 	timerToken += 1
-	matchData = nil
 	currentRound = nil
 	localParticipantId = nil
-	hasLockedCard = false
-	hasChosenRule = false
-	cancelCards()
-	clearOptionConnections()
+	practiceSkipSent = false
 	UIController.Show("Lobby")
 end
 

@@ -1,7 +1,3 @@
--- SCRIPT NAME: ClientMain
--- SCRIPT TYPE: LocalScript
--- EXACT LOCATION: StarterPlayer.StarterPlayerScripts.ClientMain
-
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
@@ -42,12 +38,14 @@ local CameraController = loadController("CameraController")
 local SoundController = loadController("SoundController")
 local UIController = loadController("UIController")
 local PadUI = loadController("PadUI")
+local RoundUI = loadController("RoundUI")
 local controllers = {
 	CardView = CardView,
 	CameraController = CameraController,
 	SoundController = SoundController,
 	UIController = UIController,
 	PadUI = PadUI,
+	RoundUI = RoundUI,
 }
 
 for name, controller in pairs(controllers) do
@@ -68,6 +66,11 @@ end
 if PadUI and controllers.PadUI then
 	if type(PadUI.SetUIController) == "function" then
 		PadUI.SetUIController(controllers.UIController)
+	end
+end
+if RoundUI and controllers.RoundUI then
+	if type(RoundUI.SetDependencies) == "function" then
+		RoundUI.SetDependencies(controllers.CardView, controllers.UIController)
 	end
 end
 
@@ -109,6 +112,9 @@ end
 if PadUI and controllers.PadUI and type(PadUI.SetRemotes) == "function" then
 	PadUI.SetRemotes(remotes)
 end
+if RoundUI and controllers.RoundUI and type(RoundUI.SetRemotes) == "function" then
+	RoundUI.SetRemotes(remotes)
+end
 
 local function route(remoteName, callback)
 	local remote = remotes[remoteName]
@@ -126,6 +132,9 @@ end
 if UIController and controllers.UIController then
 	route("MatchStarted", function(payload)
 		UIController.OnMatchStarted(payload)
+		if RoundUI and controllers.RoundUI then
+			RoundUI.OnMatchStarted(payload)
+		end
 		if PadUI and controllers.PadUI then
 			PadUI.OnMatchStarted(payload)
 		end
@@ -133,16 +142,26 @@ if UIController and controllers.UIController then
 			CameraController.OnMatchStarted(payload)
 		end
 	end)
-	route("RoundStart", UIController.OnRoundStart)
-	route("CardLockAck", UIController.OnCardLockAck)
-	route("RuleOptions", UIController.OnRuleOptions)
-	route("RuleLockAck", UIController.OnRuleLockAck)
-	route("PickProgress", UIController.OnPickProgress)
-	route("RoundReveal", UIController.OnRoundReveal)
+	if RoundUI and controllers.RoundUI then
+		route("RoundStart", RoundUI.OnRoundStart)
+		route("CardLockAck", RoundUI.OnCardLockAck)
+		route("RuleOptions", RoundUI.OnRuleOptions)
+		route("RuleLockAck", RoundUI.OnRuleLockAck)
+		route("PickProgress", RoundUI.OnPickProgress)
+	end
+	route("RoundReveal", function(payload)
+		if RoundUI and controllers.RoundUI then
+			RoundUI.OnRoundReveal(payload)
+		end
+		UIController.OnRoundReveal(payload)
+	end)
 	route("ScoreUpdate", UIController.OnScoreUpdate)
 	route("PodiumShow", UIController.OnPodiumShow)
 	route("MatchEnded", function(payload)
 		UIController.OnMatchEnded(payload)
+		if RoundUI and controllers.RoundUI then
+			RoundUI.OnMatchEnded(payload)
+		end
 		if PadUI and controllers.PadUI then
 			PadUI.OnMatchEnded(payload)
 		end
