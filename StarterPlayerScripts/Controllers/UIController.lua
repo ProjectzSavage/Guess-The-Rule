@@ -11,9 +11,7 @@ local UIController = {}
 
 local gui: ScreenGui? = nil
 local soundController: any = nil
-local remotes: {[string]: RemoteEvent} = {}
 local screens: {[string]: GuiObject} = {}
-local connections: {RBXScriptConnection} = {}
 local screenState = "Lobby"
 local timerToken = 0
 local toastToken = 0
@@ -61,33 +59,10 @@ local function setText(names: {string}, text: string)
 	end
 end
 
-local function setVisible(names: {string}, visible: boolean)
-	local object = findTextObject(names)
-	if object and object:IsA("GuiObject") then
-		object.Visible = visible
-	end
-end
-
-local function clearConnections(list: {RBXScriptConnection})
-	for _, connection in ipairs(list) do
-		connection:Disconnect()
-	end
-	table.clear(list)
-end
-
 local function playSound(name: string)
 	if soundController and type(soundController.Play) == "function" then
 		soundController.Play(name)
 	end
-end
-
-local function sendServer(remoteName: string, ...): boolean
-	local remote = remotes[remoteName]
-	if not remote then
-		return false
-	end
-	remote:FireServer(...)
-	return true
 end
 
 local function findScreen(name: string): GuiObject?
@@ -217,49 +192,11 @@ function UIController.Toast(text: string)
 	end)
 end
 
-local function bindButton(names: {string}, callback: (GuiButton) -> ())
-	local object = findNamed(gui, names)
-	if object and object:IsA("GuiButton") then
-		table.insert(connections, object.Activated:Connect(function()
-			callback(object)
-		end))
-	end
-end
-
-local function bindActionButtons()
-	bindButton({ "PlayAgainButton", "AgainButton" }, function()
-		if screenState ~= "Podium" then
-			return
-		end
-		playSound("Click")
-		UIController.PodiumUI.PlayAgain("Again")
-	end)
-	bindButton({ "PlayAgainLeaveButton", "PodiumLeaveButton", "LeaveMatchButton" }, function()
-		if screenState ~= "Podium" then
-			return
-		end
-		playSound("Click")
-		UIController.PodiumUI.PlayAgain("Leave")
-	end)
-end
-
 function UIController.SetDependencies(_cardViewModule: any, soundControllerModule: any)
 	soundController = soundControllerModule
 end
 
-function UIController.SetRemotes(remoteMap: {[string]: RemoteEvent})
-	remotes = remoteMap
-end
-
-UIController.PodiumUI = {}
-function UIController.PodiumUI.PlayAgain(choice: string)
-	if choice == "Again" or choice == "Leave" then
-		sendServer("PlayAgainChoice", { choice = choice })
-	end
-end
-
 function UIController.Init(screenGui: ScreenGui)
-	clearConnections(connections)
 	table.clear(screens)
 	gui = screenGui
 	gui.Enabled = true
@@ -269,7 +206,6 @@ function UIController.Init(screenGui: ScreenGui)
 			screens[name] = screen
 		end
 	end
-	bindActionButtons()
 	UIController.HideAll()
 	UIController.Show("Lobby")
 	setText({ "BrandLabel" }, Config.Game.DisplayName)
@@ -313,17 +249,9 @@ function UIController.OnScoreUpdate(payload: {[string]: any})
 end
 
 function UIController.OnPodiumShow(payload: {[string]: any})
-	if type(payload) ~= "table" then
-		return
+	if type(payload) == "table" then
+		UIController.Show("Podium")
 	end
-	UIController.Show("Podium")
-	setText({ "PodiumTitle", "PhaseLabel" }, string.format("%s — FINAL STANDINGS", Config.Game.DisplayName))
-	UIController.OnScoreUpdate({ standings = payload.standings or {} })
-	if type(payload.endsAt) == "number" then
-		UIController.StartTimer(payload.endsAt)
-	end
-	setVisible({ "PlayAgainButton", "AgainButton" }, payload.canPlayAgain == true)
-	playSound("Win")
 end
 
 function UIController.OnMatchEnded(_payload: any?)

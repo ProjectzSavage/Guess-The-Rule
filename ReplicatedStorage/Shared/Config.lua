@@ -27,6 +27,21 @@ Config.Timing = {
 	ArenaAcquireTimeout = 20,
 }
 
+Config.Podium = {
+	RiseTime = 0.5,
+	RiseStagger = 0.25,
+	RiseOffset = 72,
+	ConfettiCount = 24,
+	ConfettiDuration = 2.5,
+	ConfettiHorizontalSpread = 240,
+	ConfettiVerticalTravel = 180,
+	ConfettiRotation = 360,
+	CountdownRefreshInterval = 0.1,
+	LocalHighlightColor = Color3.fromRGB(255, 215, 0),
+	LocalHighlightBackgroundColor = Color3.fromRGB(59, 54, 38),
+	DefaultStrokeColor = Color3.fromRGB(100, 110, 130),
+}
+
 Config.Network = {
 	RemoteRateLimit = 0.1,
 }

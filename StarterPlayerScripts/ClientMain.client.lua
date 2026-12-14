@@ -45,6 +45,7 @@ local PadUI = loadController("PadUI")
 local RoundUI = loadController("RoundUI")
 local RevealUI = loadController("RevealUI")
 local ScoreboardUI = loadController("ScoreboardUI")
+local PodiumUI = loadController("PodiumUI")
 local controllers = {
 	CardView = CardView,
 	CameraController = CameraController,
@@ -54,6 +55,7 @@ local controllers = {
 	RoundUI = RoundUI,
 	RevealUI = RevealUI,
 	ScoreboardUI = ScoreboardUI,
+	PodiumUI = PodiumUI,
 }
 
 for name, controller in pairs(controllers) do
@@ -83,6 +85,9 @@ if RoundUI and controllers.RoundUI then
 end
 if RevealUI and controllers.RevealUI and type(RevealUI.SetDependencies) == "function" then
 	RevealUI.SetDependencies(controllers.UIController, controllers.SoundController)
+end
+if PodiumUI and controllers.PodiumUI and type(PodiumUI.SetDependencies) == "function" then
+	PodiumUI.SetDependencies(controllers.UIController, controllers.SoundController)
 end
 
 local remoteNames = {
@@ -117,9 +122,6 @@ for _, remoteName in ipairs(remoteNames) do
 	end
 end
 
-if UIController and controllers.UIController and type(UIController.SetRemotes) == "function" then
-	UIController.SetRemotes(remotes)
-end
 if PadUI and controllers.PadUI and type(PadUI.SetRemotes) == "function" then
 	PadUI.SetRemotes(remotes)
 end
@@ -128,6 +130,9 @@ if RoundUI and controllers.RoundUI and type(RoundUI.SetRemotes) == "function" th
 end
 if RevealUI and controllers.RevealUI and type(RevealUI.SetRemotes) == "function" then
 	RevealUI.SetRemotes(remotes)
+end
+if PodiumUI and controllers.PodiumUI and type(PodiumUI.SetRemotes) == "function" then
+	PodiumUI.SetRemotes(remotes)
 end
 
 local function route(remoteName, callback)
@@ -157,6 +162,9 @@ if UIController and controllers.UIController then
 		end
 		if ScoreboardUI and controllers.ScoreboardUI then
 			ScoreboardUI.OnMatchStarted(payload)
+		end
+		if PodiumUI and controllers.PodiumUI then
+			PodiumUI.OnMatchStarted(payload)
 		end
 		if CameraController and controllers.CameraController then
 			CameraController.OnMatchStarted(payload)
@@ -191,7 +199,12 @@ if UIController and controllers.UIController then
 			ScoreboardUI.OnScoreUpdate(payload)
 		end
 	end)
-	route("PodiumShow", UIController.OnPodiumShow)
+	route("PodiumShow", function(payload)
+		UIController.OnPodiumShow(payload)
+		if PodiumUI and controllers.PodiumUI then
+			PodiumUI.OnPodiumShow(payload)
+		end
+	end)
 	route("MatchEnded", function(payload)
 		UIController.OnMatchEnded(payload)
 		if RoundUI and controllers.RoundUI then
@@ -205,6 +218,9 @@ if UIController and controllers.UIController then
 		end
 		if ScoreboardUI and controllers.ScoreboardUI then
 			ScoreboardUI.OnMatchEnded(payload)
+		end
+		if PodiumUI and controllers.PodiumUI then
+			PodiumUI.OnMatchEnded(payload)
 		end
 		if CameraController and controllers.CameraController then
 			CameraController.OnMatchEnded(payload)
