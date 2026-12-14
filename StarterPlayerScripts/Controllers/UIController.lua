@@ -1,3 +1,7 @@
+-- SCRIPT NAME: UIController
+-- SCRIPT TYPE: ModuleScript
+-- EXACT LOCATION: StarterPlayer.StarterPlayerScripts.Controllers.UIController
+
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local TweenService = game:GetService("TweenService")
 
@@ -11,8 +15,6 @@ local remotes: {[string]: RemoteEvent} = {}
 local screens: {[string]: GuiObject} = {}
 local connections: {RBXScriptConnection} = {}
 local screenState = "Lobby"
-local currentRound: {[string]: any}? = nil
-local practiceSkipSent = false
 local timerToken = 0
 local toastToken = 0
 local toastTween: Tween? = nil
@@ -225,14 +227,6 @@ local function bindButton(names: {string}, callback: (GuiButton) -> ())
 end
 
 local function bindActionButtons()
-	bindButton({ "SkipPracticeButton", "SkipPractice" }, function(button)
-		if screenState ~= "Reveal" or not currentRound or currentRound.isPractice ~= true or practiceSkipSent then
-			return
-		end
-		button.Active = false
-		playSound("Click")
-		UIController.RevealUI.SkipPractice()
-	end)
 	bindButton({ "PlayAgainButton", "AgainButton" }, function()
 		if screenState ~= "Podium" then
 			return
@@ -255,14 +249,6 @@ end
 
 function UIController.SetRemotes(remoteMap: {[string]: RemoteEvent})
 	remotes = remoteMap
-end
-
-UIController.RevealUI = {}
-function UIController.RevealUI.SkipPractice()
-	if screenState == "Reveal" and currentRound and currentRound.isPractice == true and not practiceSkipSent then
-		practiceSkipSent = true
-		sendServer("SkipPractice")
-	end
 end
 
 UIController.PodiumUI = {}
@@ -308,43 +294,7 @@ function UIController.OnRoundReveal(payload: {[string]: any})
 	if type(payload) ~= "table" then
 		return
 	end
-	currentRound = payload
-	practiceSkipSent = false
 	UIController.Show("Reveal")
-	setText({ "PhaseLabel", "RevealTitle" }, if payload.isPractice == true then "PRACTICE - no points" else "ROUND REVEAL")
-	setText({ "CorrectRuleLabel", "RuleTextLabel" }, tostring(payload.ruleText or ""))
-	local ownResult = nil
-	if type(payload.results) == "table" then
-		for _, result in ipairs(payload.results) do
-			if result.id == localParticipantId then
-				ownResult = result
-				break
-			end
-		end
-	end
-	if ownResult then
-		setText({ "RevealCardName", "ResultCardName" }, tostring(ownResult.cardName or "No card locked"))
-		setText({ "RevealCardIcon", "ResultCardIcon" }, tostring(ownResult.cardIcon or ""))
-		setText({ "RarityLabel", "ResultRarity" }, tostring(ownResult.rarity or Config.Rarity.None))
-		setText({ "PointsLabel", "RoundPoints" }, if payload.isPractice == true then "PRACTICE - no points" else string.format("+%d points", tonumber(ownResult.points) or 0))
-		setText({ "TotalScoreLabel", "PlayerTotalScore" }, string.format("Total: %d", tonumber(ownResult.total) or 0))
-		setText({ "ValidityLabel", "CardValidity" }, if ownResult.valid then "VALID CARD" else "NOT A VALID CARD")
-		setText({ "RuleResultLabel", "RuleCorrectness" }, if ownResult.ruleCorrect then "RULE CORRECT" else "RULE INCORRECT")
-	end
-	setVisible({ "SkipPracticeButton", "SkipPractice" }, payload.isPractice == true)
-	local skipButton = findTextObject({ "SkipPracticeButton", "SkipPractice" })
-	if skipButton and skipButton:IsA("GuiButton") then
-		skipButton.Active = payload.isPractice == true
-	end
-	if ownResult and ownResult.rarity == Config.Rarity.Legendary then
-		playSound("Legendary")
-	elseif ownResult and ownResult.ruleCorrect then
-		playSound("Correct")
-	elseif ownResult and not ownResult.ruleCorrect then
-		playSound("Wrong")
-	else
-		playSound("Reveal")
-	end
 	if type(payload.endsAt) == "number" then
 		UIController.StartTimer(payload.endsAt)
 	end
@@ -354,17 +304,12 @@ function UIController.OnScoreUpdate(payload: {[string]: any})
 	if type(payload) ~= "table" or type(payload.standings) ~= "table" then
 		return
 	end
-	local lines = {}
-	for rank, entry in ipairs(payload.standings) do
-		if rank > 8 then
-			break
-		end
-		table.insert(lines, string.format("%d. %s — %d", rank, tostring(entry.name or ""), tonumber(entry.score) or 0))
+	for _, entry in ipairs(payload.standings) do
 		if entry.id == localParticipantId then
 			setText({ "TotalScoreLabel", "PlayerTotalScore" }, string.format("Total: %d", tonumber(entry.score) or 0))
+			break
 		end
 	end
-	setText({ "StandingsLabel", "ScoreboardLabel" }, table.concat(lines, "\n"))
 end
 
 function UIController.OnPodiumShow(payload: {[string]: any})
@@ -383,9 +328,7 @@ end
 
 function UIController.OnMatchEnded(_payload: any?)
 	timerToken += 1
-	currentRound = nil
 	localParticipantId = nil
-	practiceSkipSent = false
 	UIController.Show("Lobby")
 end
 

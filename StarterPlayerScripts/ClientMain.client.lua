@@ -1,3 +1,7 @@
+-- SCRIPT NAME: ClientMain
+-- SCRIPT TYPE: LocalScript
+-- EXACT LOCATION: StarterPlayer.StarterPlayerScripts.ClientMain
+
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
@@ -39,6 +43,8 @@ local SoundController = loadController("SoundController")
 local UIController = loadController("UIController")
 local PadUI = loadController("PadUI")
 local RoundUI = loadController("RoundUI")
+local RevealUI = loadController("RevealUI")
+local ScoreboardUI = loadController("ScoreboardUI")
 local controllers = {
 	CardView = CardView,
 	CameraController = CameraController,
@@ -46,6 +52,8 @@ local controllers = {
 	UIController = UIController,
 	PadUI = PadUI,
 	RoundUI = RoundUI,
+	RevealUI = RevealUI,
+	ScoreboardUI = ScoreboardUI,
 }
 
 for name, controller in pairs(controllers) do
@@ -72,6 +80,9 @@ if RoundUI and controllers.RoundUI then
 	if type(RoundUI.SetDependencies) == "function" then
 		RoundUI.SetDependencies(controllers.CardView, controllers.UIController)
 	end
+end
+if RevealUI and controllers.RevealUI and type(RevealUI.SetDependencies) == "function" then
+	RevealUI.SetDependencies(controllers.UIController, controllers.SoundController)
 end
 
 local remoteNames = {
@@ -115,6 +126,9 @@ end
 if RoundUI and controllers.RoundUI and type(RoundUI.SetRemotes) == "function" then
 	RoundUI.SetRemotes(remotes)
 end
+if RevealUI and controllers.RevealUI and type(RevealUI.SetRemotes) == "function" then
+	RevealUI.SetRemotes(remotes)
+end
 
 local function route(remoteName, callback)
 	local remote = remotes[remoteName]
@@ -138,12 +152,25 @@ if UIController and controllers.UIController then
 		if PadUI and controllers.PadUI then
 			PadUI.OnMatchStarted(payload)
 		end
+		if RevealUI and controllers.RevealUI then
+			RevealUI.OnMatchStarted(payload)
+		end
+		if ScoreboardUI and controllers.ScoreboardUI then
+			ScoreboardUI.OnMatchStarted(payload)
+		end
 		if CameraController and controllers.CameraController then
 			CameraController.OnMatchStarted(payload)
 		end
 	end)
+	route("RoundStart", function(payload)
+		if RoundUI and controllers.RoundUI then
+			RoundUI.OnRoundStart(payload)
+		end
+		if RevealUI and controllers.RevealUI then
+			RevealUI.OnRoundStart(payload)
+		end
+	end)
 	if RoundUI and controllers.RoundUI then
-		route("RoundStart", RoundUI.OnRoundStart)
 		route("CardLockAck", RoundUI.OnCardLockAck)
 		route("RuleOptions", RoundUI.OnRuleOptions)
 		route("RuleLockAck", RoundUI.OnRuleLockAck)
@@ -154,8 +181,16 @@ if UIController and controllers.UIController then
 			RoundUI.OnRoundReveal(payload)
 		end
 		UIController.OnRoundReveal(payload)
+		if RevealUI and controllers.RevealUI then
+			RevealUI.OnRoundReveal(payload)
+		end
 	end)
-	route("ScoreUpdate", UIController.OnScoreUpdate)
+	route("ScoreUpdate", function(payload)
+		UIController.OnScoreUpdate(payload)
+		if ScoreboardUI and controllers.ScoreboardUI then
+			ScoreboardUI.OnScoreUpdate(payload)
+		end
+	end)
 	route("PodiumShow", UIController.OnPodiumShow)
 	route("MatchEnded", function(payload)
 		UIController.OnMatchEnded(payload)
@@ -164,6 +199,12 @@ if UIController and controllers.UIController then
 		end
 		if PadUI and controllers.PadUI then
 			PadUI.OnMatchEnded(payload)
+		end
+		if RevealUI and controllers.RevealUI then
+			RevealUI.OnMatchEnded(payload)
+		end
+		if ScoreboardUI and controllers.ScoreboardUI then
+			ScoreboardUI.OnMatchEnded(payload)
 		end
 		if CameraController and controllers.CameraController then
 			CameraController.OnMatchEnded(payload)
