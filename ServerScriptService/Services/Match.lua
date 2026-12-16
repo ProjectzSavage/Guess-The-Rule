@@ -19,6 +19,7 @@ local ScoringService = require(script.Parent:WaitForChild("ScoringService"))
 type PlayAgainChoice = "Again" | "Leave"
 
 local Match = {}
+Match.__index = Match
 local displayName = Config.Game.DisplayName
 
 local function getRemote(name: string): RemoteEvent?
@@ -434,7 +435,7 @@ function Match.new(config: any): any
 			self.PracticeSkipped[player] = self.IsPracticeSeen(player.UserId)
 		end
 	end
-	return self
+	return setmetatable(self, Match)
 end
 
 function Match:Abort(reason: string)

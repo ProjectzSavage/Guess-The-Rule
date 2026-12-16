@@ -14,6 +14,7 @@ local rowTemplate: GuiObject? = nil
 local localParticipantId: string? = nil
 local rowsById: {[string]: GuiObject} = {}
 local activeTweens: {Tween} = {}
+local detachedLayout: UIListLayout? = nil
 local renderToken = 0
 
 local function findNamed(root: Instance?, names: {string}): Instance?
@@ -41,6 +42,16 @@ local function cancelTweens()
 		tween:Cancel()
 	end
 	table.clear(activeTweens)
+end
+
+local function restoreLayout()
+	local layout = detachedLayout
+	if layout then
+		detachedLayout = nil
+		if layout.Parent == nil and scoreList and scoreList.Parent then
+			layout.Parent = scoreList
+		end
+	end
 end
 
 local function applyLocalHighlight(row: GuiObject, isLocal: boolean)
@@ -161,9 +172,11 @@ function ScoreboardUI.OnScoreUpdate(payload: {[string]: any})
 	renderToken += 1
 	local token = renderToken
 	cancelTweens()
+	restoreLayout()
 	local layout = scoreList:FindFirstChildWhichIsA("UIListLayout")
 	if layout then
-		layout.Enabled = false
+		detachedLayout = layout
+		layout.Parent = nil
 	end
 
 	local validIds: {[string]: boolean} = {}
@@ -202,8 +215,8 @@ function ScoreboardUI.OnScoreUpdate(payload: {[string]: any})
 	end
 
 	task.delay(0.3, function()
-		if token == renderToken and layout and layout.Parent then
-			layout.Enabled = true
+		if token == renderToken then
+			restoreLayout()
 		end
 	end)
 end
@@ -216,12 +229,7 @@ function ScoreboardUI.OnMatchEnded(_payload: any?)
 		rowsById[participantId] = nil
 	end
 	localParticipantId = nil
-	if scoreList then
-		local layout = scoreList:FindFirstChildWhichIsA("UIListLayout")
-		if layout then
-			layout.Enabled = true
-		end
-	end
+	restoreLayout()
 end
 
 return ScoreboardUI

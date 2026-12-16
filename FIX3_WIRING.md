@@ -14,8 +14,8 @@ Replace the contents of each existing ModuleScript with its corresponding full s
 
 ## Config
 
-**Script name:** Config  
-**Script type:** ModuleScript  
+**Script name:** Config
+**Script type:** ModuleScript
 **Exact location:** `ReplicatedStorage.Shared.Config`
 
 ```luau
@@ -199,8 +199,8 @@ return Config
 
 ## PadService
 
-**Script name:** PadService  
-**Script type:** ModuleScript  
+**Script name:** PadService
+**Script type:** ModuleScript
 **Exact location:** `ServerScriptService.Services.PadService`
 
 ```luau
@@ -1263,8 +1263,8 @@ return PadService
 
 ## PadUI
 
-**Script name:** PadUI  
-**Script type:** ModuleScript  
+**Script name:** PadUI
+**Script type:** ModuleScript
 **Exact location:** `StarterPlayer.StarterPlayerScripts.Controllers.PadUI`
 
 ```luau
