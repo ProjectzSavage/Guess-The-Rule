@@ -1,3 +1,7 @@
+-- SCRIPT NAME: RoundUI
+-- SCRIPT TYPE: ModuleScript
+-- EXACT LOCATION: StarterPlayer.StarterPlayerScripts.Controllers.RoundUI
+
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local TweenService = game:GetService("TweenService")
 
@@ -175,9 +179,30 @@ local function populateGrid(cardDtos: any, token: number)
 	if not cardView or type(cardView.Create) ~= "function" or type(cardDtos) ~= "table" then
 		return
 	end
-	local grid = findNamed(gui, { "CardGrid", "GridContainer", "Grid" })
-	if not grid or not grid:IsA("GuiObject") then
-		warn(string.format("%s: RoundUI requires a CardGrid container", Config.Game.DisplayName))
+	local gridCandidate = findNamed(gui, {
+		"CardGrid",
+		"CardGridFrame",
+		"CardsGrid",
+		"GridContainer",
+		"GridFrame",
+		"CardContainer",
+		"CardsContainer",
+		"Grid",
+	})
+	local grid: GuiObject? = if gridCandidate and gridCandidate:IsA("GuiObject") then gridCandidate else nil
+	if not grid then
+		local roundScreen = findNamed(gui, { "RoundScreen" })
+		local discoveredLayout = if roundScreen then roundScreen:FindFirstChildWhichIsA("UIGridLayout", true) else nil
+		local discoveredParent = if discoveredLayout then discoveredLayout.Parent else nil
+		if discoveredParent and discoveredParent:IsA("GuiObject") then
+			grid = discoveredParent
+		end
+	end
+	if not grid then
+		warn(string.format(
+			"%s: RoundUI could not find a card grid; add a GuiObject named CardGrid under RoundScreen (or a UIGridLayout under RoundScreen)",
+			Config.Game.DisplayName
+		))
 		return
 	end
 	local layout = grid:FindFirstChildWhichIsA("UIGridLayout")
