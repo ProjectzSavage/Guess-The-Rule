@@ -100,7 +100,7 @@ StarterGui
 
 ## The current RoundUI warning
 
-`RoundUI` now looks for these card-grid names: `CardGrid`, `CardGridFrame`, `CardsGrid`, `GridContainer`, `GridFrame`, `CardContainer`, `CardsContainer`, or `Grid`. If none match, it also searches inside `RoundScreen` for a `UIGridLayout` and uses that layout's parent as the card container. The container must be a `Frame`, `ScrollingFrame`, or another `GuiObject`, and should have a `UIGridLayout` as a direct child. The code sets its maximum cells to six for the 30-card grid.
+`RoundUI` now looks for these card-grid names: `CardGrid`, `CardGridFrame`, `CardsGrid`, `GridContainer`, `GridFrame`, `CardContainer`, `CardsContainer`, or `Grid`. If none match, it also searches inside `RoundScreen` for a `UIGridLayout` and uses that layout's parent as the card container, skipping layouts inside `GreenPanel` and `RedPanel`. The container must be a `Frame`, `ScrollingFrame`, or another `GuiObject`, and should have a `UIGridLayout` as a direct child. The code sets its maximum cells to six for the 30-card grid.
 
 So a valid minimal path is:
 

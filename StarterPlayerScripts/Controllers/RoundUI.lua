@@ -192,10 +192,25 @@ local function populateGrid(cardDtos: any, token: number)
 	local grid: GuiObject? = if gridCandidate and gridCandidate:IsA("GuiObject") then gridCandidate else nil
 	if not grid then
 		local roundScreen = findNamed(gui, { "RoundScreen" })
-		local discoveredLayout = if roundScreen then roundScreen:FindFirstChildWhichIsA("UIGridLayout", true) else nil
-		local discoveredParent = if discoveredLayout then discoveredLayout.Parent else nil
-		if discoveredParent and discoveredParent:IsA("GuiObject") then
-			grid = discoveredParent
+		if roundScreen then
+			for _, descendant in ipairs(roundScreen:GetDescendants()) do
+				if descendant:IsA("UIGridLayout") then
+					local candidateParent = descendant.Parent
+					local insideSamplePanel = false
+					local ancestor = candidateParent
+					while ancestor and ancestor ~= roundScreen do
+						if ancestor.Name == "GreenPanel" or ancestor.Name == "RedPanel" then
+							insideSamplePanel = true
+							break
+						end
+						ancestor = ancestor.Parent
+					end
+					if candidateParent and candidateParent:IsA("GuiObject") and not insideSamplePanel then
+					grid = candidateParent
+					break
+					end
+				end
+			end
 		end
 	end
 	if not grid then
