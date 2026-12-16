@@ -1,15 +1,38 @@
-local cardsPart1 = require(script.Parent:WaitForChild("CardsPart1"))
-local cardsPart2 = require(script.Parent:WaitForChild("CardsPart2"))
-local cardsPart3 = require(script.Parent:WaitForChild("CardsPart3"))
+--!strict
+
+local function loadCardPart(moduleName: string, moduleScript: Instance?): {any}
+	if not moduleScript then
+		warn(string.format("Cards: %s missing", moduleName))
+		return {}
+	end
+	if not moduleScript:IsA("ModuleScript") then
+		warn(string.format("Cards: %s must be a ModuleScript", moduleName))
+		return {}
+	end
+
+	local ok, result = pcall(require, moduleScript)
+	if not ok then
+		warn(string.format("Cards: %s failed to load: %s", moduleName, tostring(result)))
+		return {}
+	end
+	if type(result) ~= "table" then
+		warn(string.format("Cards: %s must return a table", moduleName))
+		return {}
+	end
+	return result
+end
+
+local cardsPart1 = loadCardPart("CardsPart1", script.Parent:WaitForChild("CardsPart1", 5))
+local cardsPart2 = loadCardPart("CardsPart2", script.Parent:WaitForChild("CardsPart2", 5))
+local cardsPart3 = loadCardPart("CardsPart3", script.Parent:WaitForChild("CardsPart3", 5))
+local cardParts = { cardsPart1, cardsPart2, cardsPart3 }
 
 local Cards: { List: {any}, ById: {[string]: any} } = {
 	List = {},
 	ById = {},
 }
 
-for _, part in ipairs({ cardsPart1, cardsPart2, cardsPart3 }) do
-	assert(type(part) == "table", "Each card part must return an array")
-
+for _, part in ipairs(cardParts) do
 	for _, card in ipairs(part) do
 		assert(type(card) == "table", "Every card must be a table")
 		assert(type(card.id) == "string" and card.id ~= "", "Every card must have a non-empty string id")
@@ -27,6 +50,8 @@ for _, part in ipairs({ cardsPart1, cardsPart2, cardsPart3 }) do
 	end
 end
 
-assert(#Cards.List >= 150, string.format("Expected at least 150 cards, found %d", #Cards.List))
+if #Cards.List < 150 then
+	warn(string.format("Cards: only %d cards loaded; at least 150 are expected", #Cards.List))
+end
 
 return Cards

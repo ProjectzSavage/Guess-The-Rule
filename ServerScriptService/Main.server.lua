@@ -4,17 +4,61 @@ local ServerScriptService = game:GetService("ServerScriptService")
 local ServerStorage = game:GetService("ServerStorage")
 local Workspace = game:GetService("Workspace")
 
-local Shared = ReplicatedStorage:WaitForChild("Shared")
-local Config = require(Shared:WaitForChild("Config"))
+local function warnBoot(message: string)
+	warn(string.format("Guess The Rule: %s", message))
+end
+
+-- Bootstrap remotes before loading any service or server-only content module.
+local shared = ReplicatedStorage:WaitForChild("Shared", 10)
+if not shared then
+	warnBoot("ReplicatedStorage.Shared did not appear within 10 seconds; server startup stopped")
+	return
+end
+
+local remotesScript = shared:WaitForChild("Remotes", 10)
+if not remotesScript or not remotesScript:IsA("ModuleScript") then
+	warnBoot("ReplicatedStorage.Shared.Remotes is missing or is not a ModuleScript; server startup stopped")
+	return
+end
+
+local remotesOk, Remotes = pcall(require, remotesScript)
+if not remotesOk or type(Remotes) ~= "table" or type(Remotes.Init) ~= "function" then
+	warnBoot(string.format("could not load Remotes: %s", tostring(Remotes)))
+	return
+end
+
+local remotesInitOk, remotesInitFailure = pcall(Remotes.Init)
+if not remotesInitOk then
+	warnBoot(string.format("Remotes.Init failed: %s", tostring(remotesInitFailure)))
+	return
+end
+print("Remotes ready (19)")
+
+local configScript = shared:WaitForChild("Config", 10)
+if not configScript or not configScript:IsA("ModuleScript") then
+	warnBoot("ReplicatedStorage.Shared.Config is missing or is not a ModuleScript; server startup stopped")
+	return
+end
+
+local configOk, Config = pcall(require, configScript)
+if not configOk or type(Config) ~= "table" then
+	warnBoot(string.format("could not load Config: %s", tostring(Config)))
+	return
+end
 local displayName = Config.Game.DisplayName
 
-local function warnFailure(label, failure)
+local function warnFailure(label: string, failure: any)
 	warn(string.format("%s: %s failed: %s", displayName, label, tostring(failure)))
 end
 
-local function safeRequire(parent, moduleName)
+local function safeRequire(parent: Instance?, moduleName: string): any?
+	if not parent then
+		warnFailure(string.format("loading %s", moduleName), "parent folder is missing")
+		return nil
+	end
+
 	local moduleScript = parent:FindFirstChild(moduleName)
-	if not moduleScript or moduleScript.ClassName ~= "ModuleScript" then
+	if not moduleScript or not moduleScript:IsA("ModuleScript") then
 		warnFailure(string.format("loading %s", moduleName), "ModuleScript not found")
 		return nil
 	end
@@ -27,7 +71,7 @@ local function safeRequire(parent, moduleName)
 	return result
 end
 
-local function safeInit(label, callback)
+local function safeInit(label: string, callback: any): boolean
 	if type(callback) ~= "function" then
 		warnFailure(label, "initializer is unavailable")
 		return false
@@ -40,11 +84,11 @@ local function safeInit(label, callback)
 	return true
 end
 
-local function isBasePart(instance)
+local function isBasePart(instance: Instance): boolean
 	return instance:IsA("BasePart")
 end
 
-local function getExitCFrame()
+local function getExitCFrame(): CFrame?
 	local intermission = Workspace:FindFirstChild("Intermission")
 	local exitPoint = if intermission then intermission:FindFirstChild("ExitPoint") else nil
 	if exitPoint and isBasePart(exitPoint) then
@@ -54,7 +98,7 @@ local function getExitCFrame()
 end
 
 local warnedMissingExit = false
-local function placeAtLobby(player, character)
+local function placeAtLobby(player: Player, character: Model)
 	if player:GetAttribute("InMatch") == true then
 		return
 	end
@@ -68,9 +112,9 @@ local function placeAtLobby(player, character)
 end
 
 Players.CharacterAutoLoads = true
-local handledPlayers = {}
-local characterConnections = {}
-local function handlePlayerAdded(player)
+local handledPlayers: {[Player]: boolean} = {}
+local characterConnections: {[Player]: RBXScriptConnection} = {}
+local function handlePlayerAdded(player: Player)
 	if handledPlayers[player] then
 		return
 	end
@@ -97,21 +141,19 @@ for _, player in ipairs(Players:GetPlayers()) do
 	handlePlayerAdded(player)
 end
 
-local servicesFolder = ServerScriptService:WaitForChild("Services")
-local Remotes = safeRequire(Shared, "Remotes")
+-- Each require has its own protected boundary. Missing modules are reported without
+-- undoing the already-created RemoteFolder or preventing other services from loading.
+local servicesFolder = ServerScriptService:FindFirstChild("Services")
+local contentFolder = ServerStorage:FindFirstChild("Content")
 local ContentValidator = safeRequire(servicesFolder, "ContentValidator")
 local ArenaService = safeRequire(servicesFolder, "ArenaService")
 local PillarService = safeRequire(servicesFolder, "PillarService")
 local MatchService = safeRequire(servicesFolder, "MatchService")
 local PadService = safeRequire(servicesFolder, "PadService")
-local Cards = safeRequire(ServerStorage:WaitForChild("Content"), "Cards")
-local Rules = safeRequire(ServerStorage:WaitForChild("Content"), "Rules")
+local Cards = safeRequire(contentFolder, "Cards")
+local Rules = safeRequire(contentFolder, "Rules")
 
-if Remotes then
-	safeInit("Remotes.Init", Remotes.Init)
-end
-
-if ContentValidator then
+if ContentValidator and type(ContentValidator.Run) == "function" then
 	local ok, failure = pcall(ContentValidator.Run)
 	if not ok then
 		warn(string.format(
@@ -136,7 +178,7 @@ if PadService then
 	safeInit("PadService.Init", PadService.Init)
 end
 
-local function getArenaCounts()
+local function getArenaCounts(): (number, number)
 	local arenasFolder = Workspace:FindFirstChild("Arenas")
 	if not arenasFolder then
 		return 0, 0
@@ -144,10 +186,10 @@ local function getArenaCounts()
 	local total = 0
 	local valid = 0
 	for _, arena in ipairs(arenasFolder:GetChildren()) do
-		if arena.ClassName == "Model" then
+		if arena:IsA("Model") then
 			total += 1
 			local pillarsFolder = arena:FindFirstChild("Pillars")
-			local hasPillars = pillarsFolder ~= nil and pillarsFolder.ClassName == "Folder"
+			local hasPillars = pillarsFolder ~= nil and pillarsFolder:IsA("Folder")
 			if hasPillars then
 				for index = 1, 8 do
 					local pillar = pillarsFolder:FindFirstChild(string.format("Pillar_%d", index))
@@ -166,7 +208,7 @@ local function getArenaCounts()
 	return total, valid
 end
 
-local function getPadCounts()
+local function getPadCounts(): (number, number)
 	local intermission = Workspace:FindFirstChild("Intermission")
 	local padsFolder = if intermission then intermission:FindFirstChild("Pads") else nil
 	local pvpCount = 0
@@ -175,7 +217,7 @@ local function getPadCounts()
 		return pvpCount, botsCount
 	end
 	for _, pad in ipairs(padsFolder:GetChildren()) do
-		if pad.ClassName == "Part" then
+		if pad:IsA("BasePart") then
 			local mode = pad:GetAttribute("Mode")
 			if mode == "PvP" then
 				pvpCount += 1
@@ -187,14 +229,14 @@ local function getPadCounts()
 	return pvpCount, botsCount
 end
 
-local function getRemoteCount()
+local function getRemoteCount(): number
 	local remoteFolder = ReplicatedStorage:FindFirstChild(Config.RemoteFolderName)
 	if not remoteFolder then
 		return 0
 	end
 	local count = 0
 	for _, child in ipairs(remoteFolder:GetChildren()) do
-		if child.ClassName == "RemoteEvent" then
+		if child:IsA("RemoteEvent") then
 			count += 1
 		end
 	end

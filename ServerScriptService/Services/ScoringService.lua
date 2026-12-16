@@ -67,7 +67,6 @@ end
 
 function ScoringService.Resolve(round: any, participants: {any}, isPractice: boolean): any
 	local results: {any} = {}
-	local pickCounts: {[string]: number} = {}
 	local gridIds = getGridIds(round)
 	local correctOptionIsPresent = getCorrectOptionIsPresent(round)
 	local warnedMissingRarity = false
@@ -116,10 +115,6 @@ function ScoringService.Resolve(round: any, participants: {any}, isPractice: boo
 			hypotheticalCardPoints = Config.Scoring.Valid + getRarityBonus(tier)
 		end
 
-		if cardId then
-			pickCounts[cardId] = (pickCounts[cardId] or 0) + 1
-		end
-
 		local chosenOptionId = participant.ChosenOptionId
 		local ruleCorrect = correctOptionIsPresent
 			and type(chosenOptionId) == "string"
@@ -152,7 +147,6 @@ function ScoringService.Resolve(round: any, participants: {any}, isPractice: boo
 
 	return {
 		results = results,
-		pickCounts = pickCounts,
 	}
 end
 

@@ -9,9 +9,24 @@ local ServerStorage = game:GetService("ServerStorage")
 local Shared = ReplicatedStorage:WaitForChild("Shared")
 local Config = require(Shared:WaitForChild("Config"))
 local Util = require(Shared:WaitForChild("Util"))
-local Content = ServerStorage:WaitForChild("Content")
-local Cards = require(Content:WaitForChild("Cards"))
-local Rules = require(Content:WaitForChild("Rules"))
+
+local function requireServerContentModule(moduleName: string): any
+	local content = ServerStorage:WaitForChild("Content", 5)
+	if not content then
+		warn(string.format("RoundBuilder: ServerStorage.Content missing while loading %s", moduleName))
+		error("ServerStorage.Content did not appear within 5 seconds")
+	end
+
+	local moduleScript = content:WaitForChild(moduleName, 5)
+	if not moduleScript or not moduleScript:IsA("ModuleScript") then
+		warn(string.format("RoundBuilder: ServerStorage.Content.%s missing or not a ModuleScript", moduleName))
+		error(string.format("ServerStorage.Content.%s unavailable after 5 seconds", moduleName))
+	end
+	return require(moduleScript)
+end
+
+local Cards = requireServerContentModule("Cards")
+local Rules = requireServerContentModule("Rules")
 
 type Card = {
 	id: string,

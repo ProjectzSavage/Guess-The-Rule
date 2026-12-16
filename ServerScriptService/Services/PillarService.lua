@@ -177,13 +177,21 @@ local function placeCharacter(entry: ParticipantState, suppliedModel: Model?)
 			end
 			if waitedRoot and waitedRoot:IsA("BasePart") then
 				placeCharacter(entry, model)
+			else
+				warnPillar(string.format(
+					"participant %s character did not receive HumanoidRootPart within %d seconds",
+					tostring(entry.Participant.Name or "unknown"),
+					rootWaitTimeout
+				))
 			end
 		end)
 		return
 	end
 
 	local rootPart = root :: BasePart
-	state.AnchoredRoots[rootPart] = true
+	if state.AnchoredRoots[rootPart] == nil then
+		state.AnchoredRoots[rootPart] = rootPart.Anchored
+	end
 	rootPart.Anchored = true
 
 	local humanoid = model:FindFirstChildOfClass("Humanoid")
@@ -284,9 +292,9 @@ local function cleanupArenaState(state: ArenaState)
 		entry.Participant.PillarIndex = nil
 	end
 
-	for root in pairs(state.AnchoredRoots) do
+	for root, wasAnchored in pairs(state.AnchoredRoots) do
 		if root.Parent then
-			root.Anchored = false
+			root.Anchored = wasAnchored
 		end
 	end
 	table.clear(state.AnchoredRoots)

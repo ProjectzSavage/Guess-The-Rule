@@ -152,27 +152,34 @@ for _, rule in ipairs(Rules.List) do
 		if valid then
 			validCount += 1
 			obscurityCounts[card.obscurity] += 1
-		else
+		elseif not excluded[card.id] then
 			invalidCount += 1
 		end
 	end
 
-	if validCount < 18 or invalidCount < 20
-		or obscurityCounts[1] < 4
-		or obscurityCounts[2] < 3
-		or obscurityCounts[3] < 3
+	local supply = Config.Game.RuleSupply
+	if validCount < supply.MinValidCards or invalidCount < supply.MinInvalidCards
+		or obscurityCounts[1] < supply.MinObscurity1ValidCards
+		or obscurityCounts[2] < supply.MinObscurity2ValidCards
+		or obscurityCounts[3] < supply.MinObscurity3ValidCards
 	then
 		warn(string.format(
-			"%s: rule %s has insufficient supply (valid=%d, invalid=%d, obscurity=%d/%d/%d); RoundBuilder will skip it",
+			"%s: rule %s has insufficient supply (valid=%d/%d, invalid=%d/%d, obscurity=%d/%d/%d); RoundBuilder will skip it",
 			displayName,
 			rule.id,
 			validCount,
+			supply.MinValidCards,
 			invalidCount,
+			supply.MinInvalidCards,
 			obscurityCounts[1],
 			obscurityCounts[2],
 			obscurityCounts[3]
 		))
 	end
+	assert(
+		obscurityCounts[3] >= supply.HardMinObscurity3ValidCards,
+		string.format("%s: rule %s is below the hard obscurity-3 supply minimum", displayName, rule.id)
+	)
 end
 
 return Rules :: RulesModule

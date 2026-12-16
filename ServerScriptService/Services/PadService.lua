@@ -862,6 +862,7 @@ function PadService.ReturnToPad(players: {Player}, mode: "PvP" | "Bots", botCoun
 
 		local spacing = math.max(0, Config.Pads.PvP.ReturnSpreadSpacing)
 		local activePlayers: {Player} = {}
+		local returningPlayers: {[Player]: boolean} = {}
 		local maxRootX = Config.Pads.PvP.ReturnCharacterFootprint
 		local maxRootZ = Config.Pads.PvP.ReturnCharacterFootprint
 		for _, player in ipairs(players) do
@@ -870,6 +871,7 @@ function PadService.ReturnToPad(players: {Player}, mode: "PvP" | "Bots", botCoun
 				clearPlayerFromPadStates(player)
 				sendAllHidden(player)
 				table.insert(activePlayers, player)
+				returningPlayers[player] = true
 				local character = player.Character
 				local root = if character then getRootPart(character) else nil
 				if root then
@@ -877,6 +879,33 @@ function PadService.ReturnToPad(players: {Player}, mode: "PvP" | "Bots", botCoun
 					maxRootZ = math.max(maxRootZ, root.Size.Z)
 				end
 			end
+		end
+
+		local occupiedCount = 0
+		for occupant in pairs(state.Players) do
+			if not returningPlayers[occupant]
+				and occupant.Parent == Players
+				and occupant:GetAttribute("InMatch") ~= true
+			then
+				occupiedCount += 1
+			end
+		end
+		local freeSlots = math.max(0, Config.Pads.PvP.Max - occupiedCount)
+		if #activePlayers > freeSlots then
+			local exitCFrame = getExitCFrame()
+			warnPad(string.format(
+				"play-again pad %s has %d occupied slots and cannot fit %d returning players",
+				state.Part.Name,
+				occupiedCount,
+				#activePlayers
+			))
+			for _, player in ipairs(activePlayers) do
+				if exitCFrame then
+					teleportToCFrame(player, exitCFrame)
+				end
+				notify(player, "The play-again pad is full; returning to the exit.")
+			end
+			return
 		end
 
 		local safeSpacing = math.max(spacing, maxRootX, maxRootZ)

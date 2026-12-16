@@ -39,8 +39,8 @@ Step	Round state	Player perspective	System rules	Time
 5B	Object Pick	A 6×5 grid of 30 image cards appears. You tap one card that you think also follows the rule. You may change it until the timer ends.	Other players’ selections are hidden. Chat/answer indicators are hidden. Early locking gives no bonus.	16s
 5C	Object Lock	Your chosen card flips, gets a lock icon, and the rest of the grid dims. Text says “CARD LOCKED.”	The server records cardId. The player cannot change it. Rule options are generated/shown only now.	2s
 5D	Rule Pick	Four plausible rule statements appear. You choose the one you believe is the hidden rule. Example: “Found in a kitchen,” “Made mostly of metal,” “Used to prepare food,” “Usually found indoors.”	One option is correct; three are hand-authored decoys. No typing and no appeals.	11s
-5E	Validity + Rarity Reveal	Everyone’s cards turn face up. Invalid cards receive a red ✗. Valid cards receive a green ✓ and a rarity label: COMMON / UNCOMMON / RARE / LEGENDARY. Your card stays highlighted. The correct rule is still hidden.	Server validates the card against the rule’s tags. Rarity comes from global pick frequency for that exact puzzle, not from who else happens to be in your server.	5s
-5F	Rule Reveal + Score	The exact rule sentence appears: “THE RULE WAS: FOUND IN A KITCHEN.” The correct option turns green. A big score animation adds points, and the cumulative leaderboard reshuffles.	Server awards object, rarity, and rule points separately. Global pick counts update after the reveal.	5s
+5E	Validity + Rarity Reveal	Everyone’s cards turn face up. Invalid cards receive a red ✗. Valid cards receive a green ✓ and a rarity label: COMMON / UNCOMMON / RARE / LEGENDARY. Your card stays highlighted. The correct rule is still hidden.	The server validates the card against the rule. Rarity is fixed for that rule/card pair for the round; it does not depend on other players’ picks.	5s
+5F	Rule Reveal + Score	The exact rule sentence appears: “THE RULE WAS: FOUND IN A KITCHEN.” The correct option turns green. A big score animation adds points, and the cumulative leaderboard reshuffles.	The server awards card-validity, rarity, and rule points separately. Pick counts do not determine rarity.	5s
 5G	Transition	“ROUND 2 OF 7.” Optional reaction emotes or a one-line recap: “3 players found LEGENDARY.”	Board clears and the next puzzle loads.	2s
 This gives every round three separate clip/reaction beats:
 
@@ -89,7 +89,7 @@ You choose Found in a kitchen.
 During 5E, the game reveals all players’ cards. Your mortar-and-pestle gets:
 
 green ✓ — valid;
-LEGENDARY — only 2.1% of players chose this card on this puzzle.
+LEGENDARY — this rule/card pair received the Legendary tier for the round.
 During 5F, the rule sentence appears and your correct choice turns green. Your score animation reads:
 
 VALID +10 / LEGENDARY +50 / RULE +40 = 100 POINTS
@@ -99,7 +99,7 @@ Meanwhile:
 A player who chose microwave gets COMMON +0, valid +10, and correct rule +40 = 50.
 A player who chose banana but correctly guessed the rule gets 0 object points and +40 rule points = 40. They still remain engaged.
 A player who chose oven but selected “made mostly of metal” gets 10 object points and 0 rule points.
-No one is eliminated. Nobody is punished for taking longer. Duplicate picks are allowed and receive the same global rarity. This avoids the private-server collusion problem that a “rarest in this lobby” system would create.
+No one is eliminated. Nobody is punished for taking longer. Duplicate picks are allowed and receive the same static rule/card rarity.
 
 Recommended scoring
 Result	Points
@@ -112,17 +112,6 @@ LEGENDARY rarity bonus	+50
 Correct rule	+40
 Speed bonus	0
 Maximum round score	100
-Rarity should initially use designer-assigned tiers for each puzzle. After you have enough telemetry, switch to global pick share for that exact puzzle. Suggested starting thresholds:
+Rarity is stored on the rule/card pair for the round. Obscurity maps to COMMON, UNCOMMON, or RARE, with one or two eligible obscurity-3 grid cards promoted to LEGENDARY. It is independent of player picks and match participation. Each round’s Legendary tier is guaranteed by the configured content supply.
 
-COMMON: 25% or more of historical picks;
-UNCOMMON: 10–24.9%;
-RARE: 3–9.9%;
-LEGENDARY: under 3%.
-Tune these after real data; they are starting values, not laws. The key rule is: rarity belongs to the puzzle/card pair, not to the current lobby.
-
-Tiebreakers at the end:
-
-highest total score;
-most correct rule guesses;
-most LEGENDARY valid cards;
-if still tied, shared podium position.
+Ties share the same rank. The standings are displayed in a deterministic order by score, name, and participant id.

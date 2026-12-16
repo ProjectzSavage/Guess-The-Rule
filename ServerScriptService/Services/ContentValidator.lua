@@ -8,8 +8,24 @@ local ServerStorage = game:GetService("ServerStorage")
 local Workspace = game:GetService("Workspace")
 
 local Config = require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("Config"))
-local Cards = require(ServerStorage:WaitForChild("Content"):WaitForChild("Cards"))
-local Rules = require(ServerStorage:WaitForChild("Content"):WaitForChild("Rules"))
+
+local function requireServerContentModule(moduleName: string): any
+	local content = ServerStorage:WaitForChild("Content", 5)
+	if not content then
+		warn(string.format("ContentValidator: ServerStorage.Content missing while loading %s", moduleName))
+		error("ServerStorage.Content did not appear within 5 seconds")
+	end
+
+	local moduleScript = content:WaitForChild(moduleName, 5)
+	if not moduleScript or not moduleScript:IsA("ModuleScript") then
+		warn(string.format("ContentValidator: ServerStorage.Content.%s missing or not a ModuleScript", moduleName))
+		error(string.format("ServerStorage.Content.%s unavailable after 5 seconds", moduleName))
+	end
+	return require(moduleScript)
+end
+
+local Cards = requireServerContentModule("Cards")
+local Rules = requireServerContentModule("Rules")
 
 local ContentValidator = {}
 local displayName = Config.Game.DisplayName
@@ -81,10 +97,10 @@ local function validateCardTags()
 end
 
 local function validateRuleSupply()
-	local minimumValidGrid = Config.Game.MinValidGridCount
-	local requiredValid = Config.Game.GreenCount + minimumValidGrid
-	local requiredInvalid = Config.Game.RedCount + Config.Game.GridSize - minimumValidGrid
+	local supply = Config.Game.RuleSupply
+	assert(type(supply) == "table", "Config.Game.RuleSupply must be configured")
 	local rulesWithSupply = 0
+	local hardMinimumFailures: {string} = {}
 
 	for _, rule in ipairs(Rules.List) do
 		if type(rule) ~= "table" or type(rule.id) ~= "string" or type(rule.text) ~= "string" then
@@ -93,8 +109,7 @@ local function validateRuleSupply()
 			local excluded = getExcluded(rule)
 			local validCount = 0
 			local invalidCount = 0
-			local obscurityThreeCount = 0
-			local nonThreeCount = 0
+			local validByObscurity = { [1] = 0, [2] = 0, [3] = 0 }
 			local knownTag = type(rule.tag) == "string" and rule.tag ~= ""
 
 			if not knownTag and type(rule.test) ~= "function" then
@@ -102,37 +117,43 @@ local function validateRuleSupply()
 			end
 
 			for _, card in ipairs(Cards.List) do
-				if matchesRule(rule, card, excluded) then
-					validCount += 1
-					if card.obscurity == 3 then
-						obscurityThreeCount += 1
+				if not excluded[card.id] then
+					if matchesRule(rule, card, excluded) then
+						validCount += 1
+						if validByObscurity[card.obscurity] ~= nil then
+							validByObscurity[card.obscurity] += 1
+						end
 					else
-						nonThreeCount += 1
+						invalidCount += 1
 					end
-				else
-					invalidCount += 1
 				end
 			end
 
-			local obscurityNeededAfterGreens = math.max(
-				2,
-				Config.Game.GreenCount - nonThreeCount + 2
+			local hasSupply = validCount >= supply.MinValidCards
+				and invalidCount >= supply.MinInvalidCards
+				and validByObscurity[1] >= supply.MinObscurity1ValidCards
+				and validByObscurity[2] >= supply.MinObscurity2ValidCards
+				and validByObscurity[3] >= supply.MinObscurity3ValidCards
+			local hasHardMinimum = validByObscurity[3] >= supply.HardMinObscurity3ValidCards
+			local message = string.format(
+				"rule %s supply (valid %d/%d, invalid %d/%d, valid obscurity 1/2/3: %d/%d/%d; hard obscurity-3 minimum %d)",
+				rule.id,
+				validCount,
+				supply.MinValidCards,
+				invalidCount,
+				supply.MinInvalidCards,
+				validByObscurity[1],
+				validByObscurity[2],
+				validByObscurity[3],
+				supply.HardMinObscurity3ValidCards
 			)
-			local hasSupply = validCount >= requiredValid and invalidCount >= requiredInvalid
-			local hasLegendarySupply = obscurityThreeCount >= obscurityNeededAfterGreens
-			if hasSupply and hasLegendarySupply then
-				rulesWithSupply += 1
+			if not hasSupply then
+				warnContent(message)
 			else
-				warnContent(string.format(
-					"rule %s supply is short (valid %d/%d, invalid %d/%d, obscurity-3 valid %d/%d)",
-					rule.id,
-					validCount,
-					requiredValid,
-					invalidCount,
-					requiredInvalid,
-					obscurityThreeCount,
-					obscurityNeededAfterGreens
-				))
+				rulesWithSupply += 1
+			end
+			if not hasHardMinimum then
+				table.insert(hardMinimumFailures, rule.id)
 			end
 
 			if type(rule.decoys) ~= "table" or #rule.decoys ~= Config.Game.RuleOptionCount - 1 then
@@ -143,6 +164,11 @@ local function validateRuleSupply()
 			end
 		end
 	end
+
+	assert(#hardMinimumFailures == 0, string.format(
+		"rules are below the hard obscurity-3 supply minimum: %s",
+		table.concat(hardMinimumFailures, ", ")
+	))
 
 	if #Rules.List < 30 then
 		warnContent(string.format("only %d rules are loaded; the content target is at least 30", #Rules.List))

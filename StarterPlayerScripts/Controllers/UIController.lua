@@ -1,33 +1,38 @@
--- SCRIPT NAME: UIController
--- SCRIPT TYPE: ModuleScript
--- EXACT LOCATION: StarterPlayer.StarterPlayerScripts.Controllers.UIController
+--!strict
 
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local TweenService = game:GetService("TweenService")
 
 local Shared = ReplicatedStorage:WaitForChild("Shared")
 local Config = require(Shared:WaitForChild("Config"))
+
 local UIController = {}
 
 local gui: ScreenGui? = nil
 local soundController: any = nil
-local screens: {[string]: GuiObject} = {}
 local screenState = "Lobby"
 local timerToken = 0
 local toastToken = 0
 local toastTween: Tween? = nil
 local localParticipantId: string? = nil
 
-local phaseAliases = {
-	Lobby = { "LobbyScreen", "Lobby" },
-	Pad = { "PadScreen", "Pad" },
-	BotSetup = { "BotSetupScreen", "BotSetup" },
-	Intro = { "IntroScreen", "Intro" },
-	Pick = { "PickScreen", "Pick" },
-	Rule = { "RuleScreen", "Rule" },
-	Reveal = { "RevealScreen", "Reveal" },
-	Podium = { "PodiumScreen", "Podium" },
+local stateFrames: {[string]: {string}} = {
+	Lobby = {},
+	Pad = { "PadHUD" },
+	BotSetup = { "BotSetup" },
+	Intro = { "MatchHUD", "RoundScreen" },
+	Pick = { "MatchHUD", "RoundScreen" },
+	Rule = { "MatchHUD", "RulePanel" },
+	Reveal = { "MatchHUD", "RevealScreen" },
+	Podium = { "PodiumScreen" },
 }
+
+local managedFrameNames: {[string]: boolean} = {}
+for _, names in pairs(stateFrames) do
+	for _, name in ipairs(names) do
+		managedFrameNames[name] = true
+	end
+end
 
 local function allDescendants(root: Instance): {Instance}
 	local result = root:GetDescendants()
@@ -48,6 +53,32 @@ local function findNamed(root: Instance?, names: {string}): Instance?
 	return nil
 end
 
+local function findFrame(name: string): GuiObject?
+	local object = gui and gui:FindFirstChild(name, true)
+	if object and object:IsA("GuiObject") then
+		return object
+	end
+	return nil
+end
+
+local function hideEverything()
+	if not gui then
+		return
+	end
+
+	for _, child in ipairs(gui:GetChildren()) do
+		if child:IsA("GuiObject") then
+			child.Visible = false
+		end
+	end
+	for frameName in pairs(managedFrameNames) do
+		local frame = findFrame(frameName)
+		if frame then
+			frame.Visible = false
+		end
+	end
+end
+
 local function findTextObject(names: {string}): Instance?
 	return findNamed(gui, names)
 end
@@ -65,50 +96,49 @@ local function playSound(name: string)
 	end
 end
 
-local function findScreen(name: string): GuiObject?
-	local aliases = phaseAliases[name] or { name .. "Screen", name }
-	for _, alias in ipairs(aliases) do
-		local object = gui and gui:FindFirstChild(alias, true)
-		if object and object:IsA("GuiObject") then
-			return object
-		end
+function UIController.SetState(name: string): boolean
+	if not gui then
+		return false
 	end
-	if name == "Intro" or name == "Pick" or name == "Rule" or name == "Reveal" then
-		local fallback = gui and gui:FindFirstChild("MatchHUD", true)
-		if fallback and fallback:IsA("GuiObject") then
-			return fallback
-		end
-	end
-	return nil
-end
 
-local function setPhasePanels(activeName: string)
-	local names = { "Intro", "Pick", "Rule", "Reveal" }
-	for _, name in ipairs(names) do
-		local panel = gui and gui:FindFirstChild(name .. "Panel", true)
-		if panel and panel:IsA("GuiObject") then
-			panel.Visible = name == activeName
+	local frames = stateFrames[name]
+	if not frames then
+		warn(string.format("%s: unknown UI state %s", Config.Game.DisplayName, name))
+		return false
+	end
+
+	hideEverything()
+	gui.Enabled = true
+	for _, frameName in ipairs(frames) do
+		local frame = findFrame(frameName)
+		if frame then
+			frame.Visible = true
+		else
+			warn(string.format("%s: required UI frame %s is missing", Config.Game.DisplayName, frameName))
 		end
 	end
+	screenState = name
+	return true
 end
 
 function UIController.HideAll()
-	if gui then
-		for _, screen in pairs(screens) do
-			screen.Visible = false
-		end
-		gui.Enabled = true
-	end
-	screenState = "Hidden"
+	UIController.SetState("Lobby")
 end
 
 function UIController.Hide(name: string)
-	local screen = screens[name]
-	if screen then
-		screen.Visible = false
+	if stateFrames[name] then
+		if screenState == name then
+			UIController.SetState("Lobby")
+		end
+		return
+	end
+
+	local frame = findFrame(name)
+	if frame then
+		frame.Visible = false
 	end
 	if screenState == name then
-		screenState = "Hidden"
+		screenState = "Lobby"
 	end
 end
 
@@ -116,20 +146,23 @@ function UIController.Show(name: string)
 	if not gui then
 		return
 	end
-	local target = screens[name] or findScreen(name)
-	if not target then
-		warn(string.format("%s: no ScreenGui object found for screen %s", Config.Game.DisplayName, name))
+
+	-- Existing controllers pass logical state names. Route those to SetState;
+	-- real frame names are handled separately and never turn Lobby into a screen.
+	if stateFrames[name] then
+		UIController.SetState(name)
 		return
 	end
-	for _, screen in pairs(screens) do
-		screen.Visible = false
+
+	hideEverything()
+	local frame = findFrame(name)
+	if not frame then
+		warn(string.format("%s: required UI frame %s is missing", Config.Game.DisplayName, name))
+		return
 	end
-	target.Visible = true
+	frame.Visible = true
 	gui.Enabled = true
 	screenState = name
-	if name == "Intro" or name == "Pick" or name == "Rule" or name == "Reveal" then
-		setPhasePanels(name)
-	end
 end
 
 function UIController.StartTimer(endsAt: number)
@@ -197,17 +230,9 @@ function UIController.SetDependencies(_cardViewModule: any, soundControllerModul
 end
 
 function UIController.Init(screenGui: ScreenGui)
-	table.clear(screens)
 	gui = screenGui
 	gui.Enabled = true
-	for name in pairs(phaseAliases) do
-		local screen = findScreen(name)
-		if screen then
-			screens[name] = screen
-		end
-	end
-	UIController.HideAll()
-	UIController.Show("Lobby")
+	UIController.SetState("Lobby")
 	setText({ "BrandLabel" }, Config.Game.DisplayName)
 	for _, object in ipairs(allDescendants(gui)) do
 		if object:IsA("TextLabel") and object.Name == "BrandLabel" then
@@ -221,7 +246,7 @@ function UIController.OnMatchStarted(payload: {[string]: any})
 		return
 	end
 	localParticipantId = if type(payload.you) == "string" then payload.you else nil
-	UIController.Show("Intro")
+	UIController.SetState("Intro")
 	setText({ "MatchTitle", "ArenaLabel" }, string.format("%s — %s", Config.Game.DisplayName, tostring(payload.arenaName or "")))
 	playSound("Click")
 end
@@ -230,7 +255,7 @@ function UIController.OnRoundReveal(payload: {[string]: any})
 	if type(payload) ~= "table" then
 		return
 	end
-	UIController.Show("Reveal")
+	UIController.SetState("Reveal")
 	if type(payload.endsAt) == "number" then
 		UIController.StartTimer(payload.endsAt)
 	end
@@ -250,14 +275,14 @@ end
 
 function UIController.OnPodiumShow(payload: {[string]: any})
 	if type(payload) == "table" then
-		UIController.Show("Podium")
+		UIController.SetState("Podium")
 	end
 end
 
 function UIController.OnMatchEnded(_payload: any?)
 	timerToken += 1
 	localParticipantId = nil
-	UIController.Show("Lobby")
+	UIController.SetState("Lobby")
 end
 
 function UIController.OnNotify(payload: {[string]: any})

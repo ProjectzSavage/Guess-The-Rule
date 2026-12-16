@@ -14,6 +14,14 @@ Config.Game = {
 	MinValidGridCount = 9,
 	MaxValidGridCount = 13,
 	MinObscurity3GridCount = 3,
+	RuleSupply = {
+		MinValidCards = 18,
+		MinInvalidCards = 20,
+		MinObscurity1ValidCards = 4,
+		MinObscurity2ValidCards = 3,
+		MinObscurity3ValidCards = 3,
+		HardMinObscurity3ValidCards = 2,
+	},
 }
 
 Config.Timing = {
