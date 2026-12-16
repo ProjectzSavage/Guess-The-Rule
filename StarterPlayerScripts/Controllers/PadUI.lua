@@ -214,7 +214,7 @@ local function startCountdown(endsAt: number)
 	task.spawn(function()
 		while thisToken == countdownToken and not matchActive do
 			local remaining = math.max(0, endsAt - workspace:GetServerTimeNow())
-			setText({ "PadStatusLabel", "PadStatusText", "StatusLabel" }, string.format("Starting in %d", math.ceil(remaining)))
+			setText({ "PadStatusLabel", "PadStatusText", "StatusLabel" }, string.format("Starting in %ds", math.ceil(remaining)))
 			if remaining <= 0 then
 				break
 			end
@@ -295,9 +295,21 @@ function PadUI.OnPadStatus(payload: {[string]: any})
 		return
 	end
 
+	local botSetupView = findNamed({ "BotSetup", "BotSetupScreen" })
+	local isBotSetupVisible = botSetupView ~= nil and botSetupView:IsA("GuiObject") and botSetupView.Visible
+	if payload.state == "Waiting"
+		and tonumber(payload.count) == 1
+		and tonumber(payload.max) == 1
+		and isBotSetupVisible
+	then
+		return
+	end
+
 	showScreen("Pad")
 	setVisible({ "PadHUD", "PadHud", "PadScreen" }, true)
 	setVisible({ "BotSetup", "BotSetupScreen" }, false)
+	setVisible({ "LeavePadButton", "LeaveButton", "LeavePad" }, true)
+	setVisible({ "CancelButton", "BotSetupCancelButton" }, true)
 	setText({ "PadCountLabel", "PadCount", "CountLabel" }, string.format("%d/%d players", tonumber(payload.count) or 0, tonumber(payload.max) or 0))
 	if payload.state == "Countdown" and type(payload.endsAt) == "number" then
 		startCountdown(payload.endsAt)
@@ -312,12 +324,9 @@ function PadUI.OnBotSetup(payload: {[string]: any})
 	end
 	if payload.show ~= true then
 		setVisible({ "BotSetup", "BotSetupScreen" }, false)
-		if not matchActive then
-			hideScreen("BotSetup")
-			showScreen("Lobby")
-		end
 		return
 	end
+	startPending = false
 	if matchActive then
 		return
 	end
@@ -330,7 +339,6 @@ function PadUI.OnBotSetup(payload: {[string]: any})
 		serverDefault = minBots
 	end
 	botCount = math.clamp(math.floor(serverDefault), minBots, maxBots)
-	startPending = false
 
 	local startButton = getButton({ "StartButton", "StartBotMatchButton", "StartBotsButton", "BotStartButton" })
 	if startButton then

@@ -23,11 +23,15 @@ type PadState = {
 	Players: {[Player]: number},
 	EntryTimes: {[Player]: number},
 	CountdownThread: thread?,
+	CountdownToken: number,
 	EndsAt: number?,
 	CountdownReady: boolean,
+	BotCount: number?,
 	Owner: Player?,
+	TitleLabel: TextLabel?,
 	CountLabel: TextLabel?,
 	StatusLabel: TextLabel?,
+	DebugSignature: string?,
 }
 
 type Candidate = {
@@ -215,12 +219,14 @@ local function placeCharacterInsidePad(
 end
 
 local function cancelCountdown(state: PadState)
+	state.CountdownToken += 1
 	if state.CountdownThread then
 		pcall(task.cancel, state.CountdownThread)
 		state.CountdownThread = nil
 	end
 	state.EndsAt = nil
 	state.CountdownReady = false
+	state.BotCount = nil
 end
 
 local function hidePlayerFromPad(player: Player, oldPart: BasePart?)
@@ -229,6 +235,7 @@ local function hidePlayerFromPad(player: Player, oldPart: BasePart?)
 		if oldState then
 			oldState.Players[player] = nil
 			if oldState.Owner == player then
+				cancelCountdown(oldState)
 				oldState.Owner = nil
 			end
 		end
@@ -245,7 +252,7 @@ local function registerPlayer(player: Player)
 end
 
 local function removePad(instance: Instance)
-	if instance.ClassName ~= "Part" then
+	if not instance:IsA("BasePart") then
 		return
 	end
 	local part = instance :: BasePart
@@ -287,7 +294,7 @@ local function updateBillboard(state: PadState, now: number)
 		remoteMaximum = Config.Pads.PvP.Max
 		if state.EndsAt then
 			local secondsLeft = math.max(0, math.ceil(state.EndsAt - now))
-			statusText = string.format("Starting in %d", secondsLeft)
+			statusText = string.format("Starting in %ds", secondsLeft)
 			remoteState = "Countdown"
 			endsAt = state.EndsAt
 		else
@@ -301,18 +308,45 @@ local function updateBillboard(state: PadState, now: number)
 			if occupied then Config.Pads.Bots.DisplayMax else Config.Pads.Bots.DisplayStart,
 			Config.Pads.Bots.DisplayMax
 		)
-		statusText = if occupied then "Choose your bots" else "Waiting for player"
-		remoteState = "Waiting"
-		remoteCount = if occupied then Config.Pads.Bots.DisplayMax else Config.Pads.Bots.DisplayStart
-		remoteMaximum = Config.Pads.Bots.DisplayMax
+		if state.EndsAt then
+			local secondsLeft = math.max(0, math.ceil(state.EndsAt - now))
+			statusText = string.format("Starting in %ds", secondsLeft)
+			remoteState = "Countdown"
+			remoteCount = 1
+			remoteMaximum = 1
+			endsAt = state.EndsAt
+		else
+			statusText = if occupied then "Choose your bots" else "Step in to play"
+			remoteState = "Waiting"
+			remoteCount = if occupied then 1 else Config.Pads.Bots.DisplayStart
+			remoteMaximum = if occupied then 1 else Config.Pads.Bots.DisplayMax
+		end
 	end
 
+	if state.TitleLabel and state.TitleLabel.Parent then
+		state.TitleLabel.Text = string.format("%s | %s", displayName, state.Mode)
+	end
 	if state.CountLabel and state.CountLabel.Parent then
 		state.CountLabel.Text = countText
 	end
 	if state.StatusLabel and state.StatusLabel.Parent then
 		state.StatusLabel.Text = statusText
 	end
+
+	local debugState = if state.EndsAt then "Countdown" else "Waiting"
+	local signature = string.format("%d|%s|%s", state.Count, debugState, tostring(state.EndsAt))
+	if Config.Debug.Pads == true and state.DebugSignature ~= signature then
+		print(string.format(
+			"%s pad state: name=%s Mode=%s count=%d state=%s endsAt=%s",
+			displayName,
+			state.Part.Name,
+			state.Mode,
+			state.Count,
+			debugState,
+			tostring(state.EndsAt)
+		))
+	end
+	state.DebugSignature = signature
 
 	for player in pairs(state.Players) do
 		if player.Parent == Players then
@@ -322,7 +356,8 @@ local function updateBillboard(state: PadState, now: number)
 end
 
 local function registerPad(instance: Instance)
-	if instance.ClassName ~= "Part" then
+	if not instance:IsA("BasePart") then
+		warnPad(string.format("ignoring non-BasePart pad instance %s", instance:GetFullName()))
 		return
 	end
 	local part = instance :: BasePart
@@ -330,27 +365,34 @@ local function registerPad(instance: Instance)
 		return
 	end
 
-	local mode = part:GetAttribute("Mode")
+	local rawMode = part:GetAttribute("Mode")
+	local mode = if type(rawMode) == "string" then rawMode else nil
+	print(string.format("%s pad found: name=%s Mode=%s", displayName, part.Name, tostring(rawMode)))
 	if mode ~= "PvP" and mode ~= "Bots" then
-		warnPad(string.format("ignoring %s: Mode attribute must be PvP or Bots", part:GetFullName()))
+		warnPad(string.format("ignoring pad %s: Mode must be exactly PvP or Bots (case-sensitive); got %s", part:GetFullName(), tostring(rawMode)))
 		return
 	end
 
 	local billboard = part:FindFirstChild("PadBillboard")
+	local titleLabel: TextLabel? = nil
 	local countLabel: TextLabel? = nil
 	local statusLabel: TextLabel? = nil
-	if billboard and billboard.ClassName == "BillboardGui" then
+	if billboard and billboard:IsA("BillboardGui") then
+		local title = billboard:FindFirstChild("TitleLabel", true)
 		local count = billboard:FindFirstChild("CountLabel", true)
 		local status = billboard:FindFirstChild("StatusLabel", true)
-		if count and count.ClassName == "TextLabel" then
-			countLabel = count :: TextLabel
+		if title and title:IsA("TextLabel") then
+			titleLabel = title
 		end
-		if status and status.ClassName == "TextLabel" then
-			statusLabel = status :: TextLabel
+		if count and count:IsA("TextLabel") then
+			countLabel = count
+		end
+		if status and status:IsA("TextLabel") then
+			statusLabel = status
 		end
 	end
-	if not countLabel or not statusLabel then
-		warnPad(string.format("pad %s is missing PadBillboard.CountLabel or StatusLabel", part:GetFullName()))
+	if not titleLabel or not countLabel or not statusLabel then
+		warnPad(string.format("pad %s is missing PadBillboard.TitleLabel, CountLabel, or StatusLabel", part:GetFullName()))
 	end
 
 	local state: PadState = {
@@ -360,11 +402,15 @@ local function registerPad(instance: Instance)
 		Players = {},
 		EntryTimes = {},
 		CountdownThread = nil,
+		CountdownToken = 0,
 		EndsAt = nil,
 		CountdownReady = false,
+		BotCount = nil,
 		Owner = nil,
+		TitleLabel = titleLabel,
 		CountLabel = countLabel,
 		StatusLabel = statusLabel,
+		DebugSignature = nil,
 	}
 	stateByPart[part] = state
 	table.insert(padStates, state)
@@ -442,6 +488,7 @@ local function assignPlayers(occupants: {[PadState]: {[Player]: number}}): {[Pla
 			if present[state.Owner] ~= nil then
 				assigned[state.Owner] = state
 			else
+				cancelCountdown(state)
 				state.Owner = nil
 			end
 		end
@@ -481,6 +528,7 @@ local function assignPlayers(occupants: {[PadState]: {[Player]: number}}): {[Pla
 	for _, state in ipairs(padStates) do
 		state.Players = {}
 		if state.Mode == "Bots" and state.Owner and assigned[state.Owner] ~= state then
+			cancelCountdown(state)
 			state.Owner = nil
 		end
 	end
@@ -494,20 +542,21 @@ local function setCountdownDeadline(state: PadState, endsAt: number)
 	if state.CountdownThread then
 		pcall(task.cancel, state.CountdownThread)
 	end
+	state.CountdownToken += 1
+	local token = state.CountdownToken
 	state.EndsAt = endsAt
 	state.CountdownReady = false
-	local expectedEndsAt = endsAt
 	local delaySeconds = math.max(0, endsAt - Workspace:GetServerTimeNow())
 	state.CountdownThread = task.delay(delaySeconds, function()
-		if state.EndsAt == expectedEndsAt then
+		if state.CountdownToken == token and state.EndsAt == endsAt then
 			state.CountdownReady = true
 		end
 	end)
 end
 
 local function beginCountdown(state: PadState)
-	local duration = Config.Pads.PvP.Countdown
-	if state.Count >= Config.Pads.PvP.Max and Config.Pads.PvP.ShortenWhenFull == true then
+	local duration = if state.Mode == "Bots" then Config.Pads.Bots.Countdown else Config.Pads.PvP.Countdown
+	if state.Mode == "PvP" and state.Count >= Config.Pads.PvP.Max and Config.Pads.PvP.ShortenWhenFull == true then
 		duration = Config.Pads.PvP.FullCountdown
 	end
 	setCountdownDeadline(state, Workspace:GetServerTimeNow() + duration)
@@ -538,6 +587,7 @@ end
 local function launchMatch(mode: string, players: {Player}, botCount: number?, sourceState: PadState?)
 	local starter = matchStarter
 	if not starter then
+		warnPad(string.format("cannot start %s match: match starter is nil", mode))
 		for _, player in ipairs(players) do
 			player:SetAttribute("InMatch", false)
 			notify(player, "Match service is not ready yet. Please try again.")
@@ -608,22 +658,46 @@ local function updatePadStates(now: number)
 			else
 				cancelCountdown(state)
 			end
+		elseif state.EndsAt then
+			local owner = state.Owner
+			if not owner
+				or owner.Parent ~= Players
+				or owner:GetAttribute("InMatch") == true
+				or state.Players[owner] == nil
+			then
+				cancelCountdown(state)
+			end
 		end
 		updateBillboard(state, now)
 	end
 
 	local expired: {PadState} = {}
 	for _, state in ipairs(padStates) do
-		if state.Mode == "PvP" and state.EndsAt and (state.CountdownReady or now >= state.EndsAt) then
+		if state.EndsAt and (state.CountdownReady or now >= state.EndsAt) then
 			table.insert(expired, state)
 		end
 	end
 
 	for _, state in ipairs(expired) do
-		local snapshot = getSnapshot(state)
-		cancelCountdown(state)
-		if #snapshot >= Config.Pads.PvP.Min then
-			launchMatch("PvP", snapshot, nil, state)
+		if state.Mode == "PvP" then
+			local snapshot = getSnapshot(state)
+			cancelCountdown(state)
+			if #snapshot >= Config.Pads.PvP.Min then
+				launchMatch("PvP", snapshot, nil, state)
+			end
+		else
+			local owner = state.Owner
+			local chosenBotCount = state.BotCount
+			local ownerPresent = owner ~= nil
+				and owner.Parent == Players
+				and owner:GetAttribute("InMatch") ~= true
+				and state.Players[owner] ~= nil
+				and assignedPadByPlayer[owner] == state.Part
+			cancelCountdown(state)
+			if ownerPresent and owner and chosenBotCount then
+				botCountByPlayer[owner] = chosenBotCount
+				launchMatch("Bots", { owner }, chosenBotCount, state)
+			end
 		end
 	end
 end
@@ -678,6 +752,7 @@ local function clearPlayerFromPadStates(player: Player)
 		state.Players[player] = nil
 		state.EntryTimes[player] = nil
 		if state.Owner == player then
+			cancelCountdown(state)
 			state.Owner = nil
 		end
 	end
@@ -706,7 +781,7 @@ local function startBotMatch(player: Player, payload: any)
 
 	local part = assignedPadByPlayer[player]
 	local state = if part then stateByPart[part] else nil
-	if not state or state.Mode ~= "Bots" or state.Owner ~= player then
+	if not state or state.Mode ~= "Bots" or state.Owner ~= player or state.EndsAt ~= nil then
 		return
 	end
 
@@ -733,17 +808,18 @@ local function startBotMatch(player: Player, payload: any)
 			break
 		end
 	end
-	if not stillInside then
-		return
-	end
-
-	if not matchStarter then
-		notify(player, "Match service is not ready yet. Please try again.")
+	if not stillInside or state.Players[player] == nil then
 		return
 	end
 
 	botCountByPlayer[player] = botCount
-	launchMatch("Bots", { player }, botCount, state)
+	state.BotCount = botCount
+	beginCountdown(state)
+	local endsAt = state.EndsAt
+	if endsAt then
+		sendPadStatus(player, "Countdown", 1, 1, endsAt)
+	end
+	sendBotSetup(player, false, true)
 end
 
 local function leavePad(player: Player)

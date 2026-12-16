@@ -93,7 +93,12 @@ Config.Pads = {
 	Bots = {
 		DisplayStart = 3,
 		DisplayMax = 4,
+		Countdown = 5,
 	},
+}
+
+Config.Debug = {
+	Pads = false,
 }
 
 --[[
