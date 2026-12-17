@@ -23,8 +23,6 @@ local confettiParticles: {GuiObject} = {}
 local animatedTargets: {Instance} = {}
 local animatedTargetSet: {[Instance]: boolean} = {}
 local basePlacePositions: {[GuiObject]: UDim2} = {}
-local winnerNameLabel: TextLabel? = nil
-local winnerBaseColor: Color3? = nil
 local localParticipantId: string? = nil
 local currentMode: string? = nil
 local canPlayAgain = false
@@ -302,9 +300,6 @@ end
 
 local function stopWinnerPulse()
 	winnerPulseToken += 1
-	if winnerNameLabel and winnerBaseColor then winnerNameLabel.TextColor3 = winnerBaseColor end
-	winnerNameLabel = nil
-	winnerBaseColor = nil
 end
 
 local function startWinnerPulse()
@@ -312,9 +307,6 @@ local function startWinnerPulse()
 	local place = findPodiumElement({ "Place1" })
 	local nameLabel = if place then findNamed(place, { "NameLabel", "PlayerNameLabel", "NameText" }) else nil
 	if not nameLabel or not nameLabel:IsA("TextLabel") then return end
-	winnerNameLabel = nameLabel
-	winnerBaseColor = nameLabel.TextColor3
-	nameLabel.TextColor3 = Config.Podium.LocalHighlightColor
 	track(nameLabel)
 	if Config.UI.ReducedMotion or Config.UI.Enabled ~= true then return end
 	local token = winnerPulseToken

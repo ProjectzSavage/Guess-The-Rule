@@ -355,10 +355,6 @@ function UIAnimator.Init(screenGui: ScreenGui, config: any)
 			warnAnimator(string.format("configured UI screen %s was not found", screenName))
 			continue
 		end
-		if screenName == "MatchHUD" and Config.UI.GameplayBackdrop.Enabled == true then
-			frame.BackgroundColor3 = Config.UI.GameplayBackdrop.Color
-			frame.BackgroundTransparency = Config.UI.GameplayBackdrop.Transparency
-		end
 		normalizeAnchor(frame)
 		local scale = getOrCreateScale(frame, "AnimScale")
 		local screenState = screenStateFor(frame)
@@ -551,58 +547,8 @@ local function tweenButtonScale(binding: ButtonBinding, targetScale: number, tim
 end
 
 local function applyDisabledVisual(binding: ButtonBinding, disabled: boolean)
-	local button = binding.Button
-	if disabled then
-		local cfg = Config.UI.Disabled
-		button.BackgroundColor3 = binding.BaseBackgroundColor:Lerp(UI_VALUES.Black, cfg.Brightness)
-		button.BackgroundTransparency = binding.BaseBackgroundTransparency + (UI_VALUES.One - binding.BaseBackgroundTransparency) * cfg.Transparency
-		if binding.BaseTextColor and binding.BaseTextTransparency then
-			if button:IsA("TextButton") then
-				button.TextColor3 = binding.BaseTextColor:Lerp(UI_VALUES.Black, cfg.Brightness)
-				button.TextTransparency = binding.BaseTextTransparency + (UI_VALUES.One - binding.BaseTextTransparency) * cfg.Transparency
-			end
-		end
-		if binding.BaseImageColor and binding.BaseImageTransparency and button:IsA("ImageButton") then
-			button.ImageColor3 = binding.BaseImageColor:Lerp(UI_VALUES.Black, cfg.Brightness)
-			button.ImageTransparency = binding.BaseImageTransparency + (UI_VALUES.One - binding.BaseImageTransparency) * cfg.Transparency
-		end
-		if binding.Stroke and binding.BaseStrokeThickness then
-			binding.Stroke.Thickness = binding.BaseStrokeThickness
-		end
-		binding.Scale.Scale = binding.BaseScale
-		return
-	end
-	button.BackgroundColor3 = binding.BaseBackgroundColor
-	button.BackgroundTransparency = binding.BaseBackgroundTransparency
-	if binding.BaseTextColor and binding.BaseTextTransparency and button:IsA("TextButton") then
-		button.TextColor3 = binding.BaseTextColor
-		button.TextTransparency = binding.BaseTextTransparency
-	end
-	if binding.BaseImageColor and binding.BaseImageTransparency and button:IsA("ImageButton") then
-		button.ImageColor3 = binding.BaseImageColor
-		button.ImageTransparency = binding.BaseImageTransparency
-	end
-	if binding.Stroke then
-		if binding.BaseStrokeThickness then
-			binding.Stroke.Thickness = binding.BaseStrokeThickness
-		end
-		if binding.BaseStrokeTransparency then
-			binding.Stroke.Transparency = binding.BaseStrokeTransparency
-		end
-	end
-end
-
-local function applyInteractiveColor(binding: ButtonBinding, brighten: number)
-	binding.Button.BackgroundColor3 = binding.BaseBackgroundColor:Lerp(UI_VALUES.White, brighten)
-	if binding.BaseTextColor and binding.Button:IsA("TextButton") then
-		binding.Button.TextColor3 = binding.BaseTextColor:Lerp(UI_VALUES.White, brighten)
-	end
-	if binding.BaseImageColor and binding.Button:IsA("ImageButton") then
-		binding.Button.ImageColor3 = binding.BaseImageColor:Lerp(UI_VALUES.White, brighten)
-	end
-	if binding.Stroke and binding.BaseStrokeThickness then
-		binding.Stroke.Thickness = binding.BaseStrokeThickness + Config.UI.Hover.StrokeBoost
-	end
+	-- Preserve designer-authored colors and transparency; button state changes are scale-only.
+	if disabled then binding.Scale.Scale = binding.BaseScale end
 end
 
 local function updateButton(binding: ButtonBinding)
@@ -614,11 +560,9 @@ local function updateButton(binding: ButtonBinding)
 	end
 	applyDisabledVisual(binding, false)
 	if binding.Pressed then
-		if reducedMotion() then applyInteractiveColor(binding, Config.UI.Press.Brighten) end
 		tweenButtonScale(binding, Config.UI.Press.Scale, Config.UI.Press.Time, Config.UI.Press.Style, Config.UI.Press.Direction)
 	elseif binding.Hovered then
 		local cfg = Config.UI.Hover
-		applyInteractiveColor(binding, cfg.Brighten)
 		tweenButtonScale(binding, if reducedMotion() then binding.BaseScale else cfg.Scale * binding.BaseScale, cfg.Time, cfg.Style, cfg.Direction)
 	else
 		applyDisabledVisual(binding, false)
@@ -634,28 +578,6 @@ local function cleanupButton(button: GuiButton)
 	buttonBindings[button] = nil
 	bindConnections(binding)
 	cancelTweens(button)
-	setProperty(button, "BackgroundColor3", binding.BaseBackgroundColor)
-	setProperty(button, "BackgroundTransparency", binding.BaseBackgroundTransparency)
-	if binding.BaseTextColor then
-		setProperty(button, "TextColor3", binding.BaseTextColor)
-	end
-	if binding.BaseTextTransparency then
-		setProperty(button, "TextTransparency", binding.BaseTextTransparency)
-	end
-	if binding.BaseImageColor then
-		setProperty(button, "ImageColor3", binding.BaseImageColor)
-	end
-	if binding.BaseImageTransparency then
-		setProperty(button, "ImageTransparency", binding.BaseImageTransparency)
-	end
-	if binding.Stroke then
-		if binding.BaseStrokeThickness then
-			binding.Stroke.Thickness = binding.BaseStrokeThickness
-		end
-		if binding.BaseStrokeTransparency then
-			binding.Stroke.Transparency = binding.BaseStrokeTransparency
-		end
-	end
 	if binding.Scale.Parent then
 		binding.Scale.Scale = binding.BaseScale
 	end

@@ -19,6 +19,7 @@ local rowTemplate: GuiObject? = nil
 local localParticipantId: string? = nil
 local rowsById: {[string]: GuiObject} = {}
 local detachedLayout: UIListLayout? = nil
+local layoutParent: Instance? = nil
 local renderToken = 0
 
 local function findNamed(root: Instance?, names: {string}): Instance?
@@ -122,10 +123,14 @@ function ScoreboardUI.SetUIAnimator(animator: any)
 end
 
 function ScoreboardUI.Init(screenGui: ScreenGui)
+	if detachedLayout and layoutParent and detachedLayout.Parent == nil then
+		detachedLayout.Parent = layoutParent
+	end
 	clearRows()
 	scoreList = nil
 	rowTemplate = nil
 	detachedLayout = nil
+	layoutParent = nil
 	gui = screenGui
 	local root = findNamed(gui, { "MatchHUD" }) or gui
 	local list = findNamed(root, { "ScoreList" })
@@ -143,8 +148,8 @@ function ScoreboardUI.Init(screenGui: ScreenGui)
 	if title then UIAnimator.FadeText(title, title.Text) end
 	detachedLayout = scoreList:FindFirstChildWhichIsA("UIListLayout")
 	if detachedLayout then
-		detachedLayout.SortOrder = Enum.SortOrder.LayoutOrder
-		detachedLayout.Enabled = false
+		layoutParent = detachedLayout.Parent
+		detachedLayout.Parent = nil
 	else
 		warn(string.format("%s: ScoreList has no UIListLayout; rows will still be placed manually", Config.Game.DisplayName))
 	end

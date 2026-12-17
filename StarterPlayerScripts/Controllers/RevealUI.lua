@@ -21,7 +21,6 @@ local connections: {RBXScriptConnection} = {}
 local resultRows: {GuiObject} = {}
 local animatedTargets: {Instance} = {}
 local animatedTargetSet: {[Instance]: boolean} = {}
-local originalTextColors: {[Instance]: Color3} = {}
 local activeLegendarySparkle: GuiObject? = nil
 local animationToken = 0
 local revealToken = 0
@@ -59,10 +58,6 @@ local function clearAnimatedTargets()
 	for _, object in ipairs(animatedTargets) do
 		if object.Parent then UIAnimator.Clear(object) end
 	end
-	for object, color in pairs(originalTextColors) do
-		if object.Parent and (object:IsA("TextLabel") or object:IsA("TextButton")) then object.TextColor3 = color end
-	end
-	table.clear(originalTextColors)
 	table.clear(animatedTargets)
 	table.clear(animatedTargetSet)
 end
@@ -120,17 +115,13 @@ local function resultBreakdown(result: {[string]: any})
 	return valid, rarity, validPoints, rarityPoints, rulePoints, validPoints + rarityPoints + rulePoints
 end
 
-local function setBadge(names: {string}, text: string, visible: boolean, color: Color3?): GuiObject?
+local function setBadge(names: {string}, text: string, visible: boolean): GuiObject?
 	local badge = findRevealElement(names)
 	if not badge or not badge:IsA("GuiObject") then return nil end
 	badge.Visible = visible
 	local label: Instance? = if badge:IsA("TextLabel") or badge:IsA("TextButton") then badge else badge:FindFirstChildWhichIsA("TextLabel", true)
 	if label and (label:IsA("TextLabel") or label:IsA("TextButton")) then
 		label.Text = text
-		if color then
-			if originalTextColors[label] == nil then originalTextColors[label] = label.TextColor3 end
-			label.TextColor3 = color
-		end
 	end
 	return badge
 end
@@ -149,8 +140,7 @@ local function setRarityBadge(badge: GuiObject?, rarity: string, valid: boolean)
 	elseif rarity == Config.Rarity.Legendary then
 		text = string.format("✨ LEGENDARY +%d ✨", Config.Scoring.Legendary)
 	end
-	local color = if rarity == Config.Rarity.Legendary then Config.Podium.LocalHighlightColor else nil
-	setBadge({ "RarityBadge", "RarityLabel", "ResultRarity" }, text, true, color)
+	setBadge({ "RarityBadge", "RarityLabel", "ResultRarity" }, text, true)
 	return badge
 end
 

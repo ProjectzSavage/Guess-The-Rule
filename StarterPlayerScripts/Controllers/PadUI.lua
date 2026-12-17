@@ -26,8 +26,6 @@ local startPending = false
 local matchActive = false
 local countdownToken = 0
 local startPulseToken = 0
-local countdownLabelBaseColor: Color3? = nil
-local countdownNumberBaseColor: Color3? = nil
 
 local function findNamed(names: {string}): Instance?
 	if not gui then return nil end
@@ -161,39 +159,18 @@ local function startIdlePulse(button: GuiButton)
 	schedulePulse()
 end
 
-local function clearCountdownUrgency()
-	local label = findNamed({ "PadStatusLabel", "PadStatusText", "StatusLabel" })
-	if label and (label:IsA("TextLabel") or label:IsA("TextButton") or label:IsA("TextBox")) then
-		if countdownLabelBaseColor then label.TextColor3 = countdownLabelBaseColor end
-		countdownLabelBaseColor = nil
-	end
-	local numberLabel = findNamed({ "CountdownLabel", "PadCountdownLabel" })
-	if numberLabel and (numberLabel:IsA("TextLabel") or numberLabel:IsA("TextButton")) then
-		if countdownNumberBaseColor then numberLabel.TextColor3 = countdownNumberBaseColor end
-		countdownNumberBaseColor = nil
-	end
-end
-
 local function stopCountdown()
 	countdownToken += 1
 	local statusLabel = findNamed({ "PadStatusLabel", "PadStatusText", "StatusLabel" })
 	local numberLabel = findNamed({ "CountdownLabel", "PadCountdownLabel" })
 	if statusLabel and statusLabel.Parent then UIAnimator.Clear(statusLabel) end
 	if numberLabel and numberLabel.Parent then UIAnimator.Clear(numberLabel) end
-	clearCountdownUrgency()
 end
 
 local function startCountdown(endsAt: number)
 	stopCountdown()
 	local token = countdownToken
 	local label = findNamed({ "PadStatusLabel", "PadStatusText", "StatusLabel" })
-	if label and (label:IsA("TextLabel") or label:IsA("TextButton") or label:IsA("TextBox")) then
-		countdownLabelBaseColor = label.TextColor3
-	end
-	local numberLabel = findNamed({ "CountdownLabel", "PadCountdownLabel" })
-	if numberLabel and (numberLabel:IsA("TextLabel") or numberLabel:IsA("TextButton")) then
-		countdownNumberBaseColor = numberLabel.TextColor3
-	end
 	task.spawn(function()
 		local lastSecond: number? = nil
 		while token == countdownToken and not matchActive do
@@ -211,18 +188,10 @@ local function startCountdown(endsAt: number)
 						if token == countdownToken and label.Parent then UIAnimator.Pulse(label) end
 					end)
 				end
-				local urgent = remaining < Config.UI.Countdown.UrgentUnder
-				if label and (label:IsA("TextLabel") or label:IsA("TextButton") or label:IsA("TextBox")) then
-					label.TextColor3 = if urgent then Config.UI.Card.InvalidColor else (countdownLabelBaseColor or label.TextColor3)
-				end
-				if numberLabel and (numberLabel:IsA("TextLabel") or numberLabel:IsA("TextButton")) then
-					numberLabel.TextColor3 = if urgent then Config.UI.Card.InvalidColor else (countdownNumberBaseColor or numberLabel.TextColor3)
-				end
 			end
 			if remaining <= 0 then break end
 			task.wait(math.min(Config.UI.Stagger.MobileStep, remaining))
 		end
-		if token == countdownToken then clearCountdownUrgency() end
 	end)
 end
 
