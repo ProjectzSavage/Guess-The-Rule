@@ -1,7 +1,3 @@
--- SCRIPT NAME: ClientMain
--- SCRIPT TYPE: LocalScript
--- EXACT LOCATION: StarterPlayer.StarterPlayerScripts.ClientMain
-
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
@@ -12,13 +8,12 @@ local Remotes = require(shared:WaitForChild("Remotes"))
 local displayName = Config.Game.DisplayName
 local controllersFolder = script.Parent:WaitForChild("Controllers")
 
-local function loadController(moduleName)
+local function loadController(moduleName: string): any?
 	local moduleScript = controllersFolder:FindFirstChild(moduleName)
 	if not moduleScript or not moduleScript:IsA("ModuleScript") then
 		warn(string.format("%s: missing client controller %s", displayName, moduleName))
 		return nil
 	end
-
 	local ok, result = pcall(require, moduleScript)
 	if not ok then
 		warn(string.format("%s: could not load %s: %s", displayName, moduleName, tostring(result)))
@@ -37,28 +32,86 @@ if not gui or not gui:IsA("ScreenGui") then
 	return
 end
 
+local UIAnimator = loadController("UIAnimator")
+local UIController = loadController("UIController")
 local CardView = loadController("CardView")
 local CameraController = loadController("CameraController")
 local SoundController = loadController("SoundController")
-local UIController = loadController("UIController")
 local PadUI = loadController("PadUI")
 local RoundUI = loadController("RoundUI")
 local RevealUI = loadController("RevealUI")
 local ScoreboardUI = loadController("ScoreboardUI")
 local PodiumUI = loadController("PodiumUI")
+
+local animatorReady = false
+if UIAnimator then
+	local ok, failure = pcall(UIAnimator.Init, gui)
+	if ok then
+		animatorReady = true
+	else
+		warn(string.format("%s: UIAnimator.Init failed: %s", displayName, tostring(failure)))
+		UIAnimator = nil
+	end
+end
+if SoundController then
+	local ok, failure = pcall(SoundController.Init, gui)
+	if not ok then
+		warn(string.format("%s: SoundController.Init failed: %s", displayName, tostring(failure)))
+		SoundController = nil
+	end
+end
+if UIAnimator and SoundController and type(UIAnimator.SetSoundController) == "function" then
+	UIAnimator.SetSoundController(SoundController)
+end
+if animatorReady and UIAnimator and type(UIAnimator.AutoBind) == "function" then
+	UIAnimator.AutoBind(gui)
+end
+
+if UIController and UIAnimator and type(UIController.SetUIAnimator) == "function" then
+	UIController.SetUIAnimator(UIAnimator)
+end
+if UIController and SoundController and type(UIController.SetDependencies) == "function" then
+	UIController.SetDependencies(CardView, SoundController)
+end
+if CardView and UIAnimator and type(CardView.SetUIAnimator) == "function" then
+	CardView.SetUIAnimator(UIAnimator)
+end
+if PadUI and UIController and type(PadUI.SetUIController) == "function" then
+	PadUI.SetUIController(UIController)
+end
+if RoundUI and UIController and type(RoundUI.SetDependencies) == "function" then
+	RoundUI.SetDependencies(CardView, UIController)
+end
+if RevealUI and type(RevealUI.SetDependencies) == "function" then
+	RevealUI.SetDependencies(UIController, SoundController)
+end
+if PodiumUI and type(PodiumUI.SetDependencies) == "function" then
+	PodiumUI.SetDependencies(UIController, SoundController)
+end
+
 local controllers = {
+	UIController = UIController,
 	CardView = CardView,
 	CameraController = CameraController,
 	SoundController = SoundController,
-	UIController = UIController,
 	PadUI = PadUI,
 	RoundUI = RoundUI,
 	RevealUI = RevealUI,
 	ScoreboardUI = ScoreboardUI,
 	PodiumUI = PodiumUI,
 }
-
-for name, controller in pairs(controllers) do
+local initOrder = {
+	"CardView",
+	"CameraController",
+	"PadUI",
+	"RoundUI",
+	"RevealUI",
+	"ScoreboardUI",
+	"PodiumUI",
+	"UIController",
+}
+for _, name in ipairs(initOrder) do
+	local controller = controllers[name]
 	if controller then
 		local ok, failure = pcall(controller.Init, gui)
 		if not ok then
@@ -66,28 +119,6 @@ for name, controller in pairs(controllers) do
 			controllers[name] = nil
 		end
 	end
-end
-
-if UIController and controllers.UIController then
-	if type(UIController.SetDependencies) == "function" then
-		UIController.SetDependencies(controllers.CardView, controllers.SoundController)
-	end
-end
-if PadUI and controllers.PadUI then
-	if type(PadUI.SetUIController) == "function" then
-		PadUI.SetUIController(controllers.UIController)
-	end
-end
-if RoundUI and controllers.RoundUI then
-	if type(RoundUI.SetDependencies) == "function" then
-		RoundUI.SetDependencies(controllers.CardView, controllers.UIController)
-	end
-end
-if RevealUI and controllers.RevealUI and type(RevealUI.SetDependencies) == "function" then
-	RevealUI.SetDependencies(controllers.UIController, controllers.SoundController)
-end
-if PodiumUI and controllers.PodiumUI and type(PodiumUI.SetDependencies) == "function" then
-	PodiumUI.SetDependencies(controllers.UIController, controllers.SoundController)
 end
 
 local remoteNames = {
@@ -111,8 +142,7 @@ local remoteNames = {
 	"PlayAgainChoice",
 	"SkipPractice",
 }
-
-local remotes = {}
+local remotes: {[string]: RemoteEvent} = {}
 for _, remoteName in ipairs(remoteNames) do
 	local ok, remote = pcall(Remotes.Get, remoteName)
 	if ok and remote then
@@ -122,24 +152,14 @@ for _, remoteName in ipairs(remoteNames) do
 	end
 end
 
-if PadUI and controllers.PadUI and type(PadUI.SetRemotes) == "function" then
-	PadUI.SetRemotes(remotes)
-end
-if RoundUI and controllers.RoundUI and type(RoundUI.SetRemotes) == "function" then
-	RoundUI.SetRemotes(remotes)
-end
-if RevealUI and controllers.RevealUI and type(RevealUI.SetRemotes) == "function" then
-	RevealUI.SetRemotes(remotes)
-end
-if PodiumUI and controllers.PodiumUI and type(PodiumUI.SetRemotes) == "function" then
-	PodiumUI.SetRemotes(remotes)
+for _, name in ipairs({ "PadUI", "RoundUI", "RevealUI", "PodiumUI" }) do
+	local controller = controllers[name]
+	if controller and type(controller.SetRemotes) == "function" then controller.SetRemotes(remotes) end
 end
 
-local function route(remoteName, callback)
+local function route(remoteName: string, callback: (any) -> ())
 	local remote = remotes[remoteName]
-	if not remote then
-		return
-	end
+	if not remote then return end
 	remote.OnClientEvent:Connect(function(payload)
 		local ok, failure = pcall(callback, payload)
 		if not ok then
@@ -151,88 +171,51 @@ end
 if UIController and controllers.UIController then
 	route("MatchStarted", function(payload)
 		UIController.OnMatchStarted(payload)
-		if RoundUI and controllers.RoundUI then
-			RoundUI.OnMatchStarted(payload)
-		end
-		if PadUI and controllers.PadUI then
-			PadUI.OnMatchStarted(payload)
-		end
-		if RevealUI and controllers.RevealUI then
-			RevealUI.OnMatchStarted(payload)
-		end
-		if ScoreboardUI and controllers.ScoreboardUI then
-			ScoreboardUI.OnMatchStarted(payload)
-		end
-		if PodiumUI and controllers.PodiumUI then
-			PodiumUI.OnMatchStarted(payload)
-		end
-		if CameraController and controllers.CameraController then
-			CameraController.OnMatchStarted(payload)
-		end
+		if controllers.RoundUI then controllers.RoundUI.OnMatchStarted(payload) end
+		if controllers.PadUI then controllers.PadUI.OnMatchStarted(payload) end
+		if controllers.RevealUI then controllers.RevealUI.OnMatchStarted(payload) end
+		if controllers.ScoreboardUI then controllers.ScoreboardUI.OnMatchStarted(payload) end
+		if controllers.PodiumUI then controllers.PodiumUI.OnMatchStarted(payload) end
+		if controllers.CameraController then controllers.CameraController.OnMatchStarted(payload) end
 	end)
 	route("RoundStart", function(payload)
-		if RoundUI and controllers.RoundUI then
-			RoundUI.OnRoundStart(payload)
-		end
-		if RevealUI and controllers.RevealUI then
-			RevealUI.OnRoundStart(payload)
-		end
+		if controllers.RoundUI then controllers.RoundUI.OnRoundStart(payload) end
+		if controllers.RevealUI then controllers.RevealUI.OnRoundStart(payload) end
 	end)
-	if RoundUI and controllers.RoundUI then
-		route("CardLockAck", RoundUI.OnCardLockAck)
-		route("RuleOptions", RoundUI.OnRuleOptions)
-		route("RuleLockAck", RoundUI.OnRuleLockAck)
-		route("PickProgress", RoundUI.OnPickProgress)
+	if controllers.RoundUI then
+		route("CardLockAck", controllers.RoundUI.OnCardLockAck)
+		route("RuleOptions", controllers.RoundUI.OnRuleOptions)
+		route("RuleLockAck", controllers.RoundUI.OnRuleLockAck)
+		route("PickProgress", controllers.RoundUI.OnPickProgress)
 	end
 	route("RoundReveal", function(payload)
-		if RoundUI and controllers.RoundUI then
-			RoundUI.OnRoundReveal(payload)
-		end
+		if controllers.RoundUI then controllers.RoundUI.OnRoundReveal(payload) end
 		UIController.OnRoundReveal(payload)
-		if RevealUI and controllers.RevealUI then
-			RevealUI.OnRoundReveal(payload)
-		end
+		if controllers.RevealUI then controllers.RevealUI.OnRoundReveal(payload) end
 	end)
 	route("ScoreUpdate", function(payload)
 		UIController.OnScoreUpdate(payload)
-		if ScoreboardUI and controllers.ScoreboardUI then
-			ScoreboardUI.OnScoreUpdate(payload)
-		end
+		if controllers.ScoreboardUI then controllers.ScoreboardUI.OnScoreUpdate(payload) end
 	end)
 	route("PodiumShow", function(payload)
 		UIController.OnPodiumShow(payload)
-		if PodiumUI and controllers.PodiumUI then
-			PodiumUI.OnPodiumShow(payload)
-		end
+		if controllers.PodiumUI then controllers.PodiumUI.OnPodiumShow(payload) end
 	end)
 	route("MatchEnded", function(payload)
 		UIController.OnMatchEnded(payload)
-		if RoundUI and controllers.RoundUI then
-			RoundUI.OnMatchEnded(payload)
-		end
-		if PadUI and controllers.PadUI then
-			PadUI.OnMatchEnded(payload)
-		end
-		if RevealUI and controllers.RevealUI then
-			RevealUI.OnMatchEnded(payload)
-		end
-		if ScoreboardUI and controllers.ScoreboardUI then
-			ScoreboardUI.OnMatchEnded(payload)
-		end
-		if PodiumUI and controllers.PodiumUI then
-			PodiumUI.OnMatchEnded(payload)
-		end
-		if CameraController and controllers.CameraController then
-			CameraController.OnMatchEnded(payload)
-		end
+		if controllers.RoundUI then controllers.RoundUI.OnMatchEnded(payload) end
+		if controllers.PadUI then controllers.PadUI.OnMatchEnded(payload) end
+		if controllers.RevealUI then controllers.RevealUI.OnMatchEnded(payload) end
+		if controllers.ScoreboardUI then controllers.ScoreboardUI.OnMatchEnded(payload) end
+		if controllers.PodiumUI then controllers.PodiumUI.OnMatchEnded(payload) end
+		if controllers.CameraController then controllers.CameraController.OnMatchEnded(payload) end
 	end)
 	route("Notify", UIController.OnNotify)
 end
 
-
-if PadUI and controllers.PadUI then
-	route("PadStatus", PadUI.OnPadStatus)
-	route("BotSetup", PadUI.OnBotSetup)
+if controllers.PadUI then
+	route("PadStatus", controllers.PadUI.OnPadStatus)
+	route("BotSetup", controllers.PadUI.OnBotSetup)
 end
 
 print(string.format("%s client ready", displayName))

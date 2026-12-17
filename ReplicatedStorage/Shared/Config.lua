@@ -1,6 +1,4 @@
--- SCRIPT NAME: Config
--- SCRIPT TYPE: ModuleScript
--- EXACT LOCATION: ReplicatedStorage.Shared.Config
+--!strict
 
 local Config: {[string]: any} = {}
 
@@ -33,6 +31,142 @@ Config.Timing = {
 	PracticePickBonus = 10,
 	ArenaRetryInterval = 2,
 	ArenaAcquireTimeout = 20,
+}
+
+Config.UI = {
+	Enabled = true,
+	ReducedMotion = false,
+	Open = {
+		Time = 0.28,
+		Style = Enum.EasingStyle.Back,
+		Direction = Enum.EasingDirection.Out,
+		FromScale = 0.85,
+	},
+	Close = {
+		Time = 0.18,
+		Style = Enum.EasingStyle.Quad,
+		Direction = Enum.EasingDirection.In,
+		ToScale = 0.9,
+	},
+	ReducedMotionTime = 0.12,
+	Values = {
+		Zero = 0,
+		One = 1,
+		Half = 0.5,
+		Positive = 1,
+		Negative = -1,
+		White = Color3.new(1, 1, 1),
+		Black = Color3.new(0, 0, 0),
+		CenterAnchor = Vector2.new(0.5, 0.5),
+	},
+	Reduced = {
+		Style = Enum.EasingStyle.Quad,
+		OpenDirection = Enum.EasingDirection.Out,
+		CloseDirection = Enum.EasingDirection.In,
+	},
+	Hover = {
+		Scale = 1.06,
+		Time = 0.12,
+		Brighten = 0.12,
+		StrokeBoost = 1,
+		Style = Enum.EasingStyle.Quad,
+		Direction = Enum.EasingDirection.Out,
+	},
+	Press = {
+		Scale = 0.94,
+		Time = 0.07,
+		Brighten = 0.08,
+		Style = Enum.EasingStyle.Quad,
+		Direction = Enum.EasingDirection.Out,
+	},
+	Release = {
+		Time = 0.18,
+		Style = Enum.EasingStyle.Back,
+		Direction = Enum.EasingDirection.Out,
+	},
+	Disabled = {
+		Brightness = 0.45,
+		Transparency = 0.25,
+	},
+	Stagger = {
+		Step = 0.04,
+		Max = 0.6,
+		MobileStep = 0.025,
+	},
+	Slide = {
+		Offset = 0.06,
+	},
+	Pulse = {
+		Scale = 1.08,
+		Time = 0.16,
+		Style = Enum.EasingStyle.Back,
+		Direction = Enum.EasingDirection.Out,
+		SettleStyle = Enum.EasingStyle.Quad,
+		SettleDirection = Enum.EasingDirection.Out,
+	},
+	PopIn = {
+		Time = 0.28,
+		Style = Enum.EasingStyle.Back,
+		Direction = Enum.EasingDirection.Out,
+	},
+	Shake = {
+		Offset = 8,
+		Time = 0.28,
+		Oscillations = 4,
+		Style = Enum.EasingStyle.Quad,
+		Direction = Enum.EasingDirection.Out,
+	},
+	CountUp = {
+		Time = 0.45,
+		Style = Enum.EasingStyle.Quad,
+		Direction = Enum.EasingDirection.Out,
+	},
+	FadeText = {
+		Time = 0.12,
+		Style = Enum.EasingStyle.Quad,
+		Direction = Enum.EasingDirection.Out,
+	},
+	CardTween = {
+		Time = 0.18,
+		Style = Enum.EasingStyle.Quad,
+		Direction = Enum.EasingDirection.Out,
+		FlashStyle = Enum.EasingStyle.Quad,
+		FlashDirection = Enum.EasingDirection.Out,
+	},
+	Toast = {
+		Duration = 3,
+	},
+	HoverSoundThrottle = 0.05,
+	Card = {
+		NormalColor = Color3.fromRGB(38, 48, 68),
+		ValidColor = Color3.fromRGB(38, 112, 76),
+		InvalidColor = Color3.fromRGB(128, 55, 60),
+		LockedColor = Color3.fromRGB(56, 89, 150),
+		DimColor = Color3.fromRGB(34, 37, 45),
+		LockedFlashColor = Color3.fromRGB(255, 224, 110),
+		SelectedStrokeColor = Color3.fromRGB(255, 224, 110),
+		DefaultStrokeColor = Color3.fromRGB(180, 190, 210),
+		HoverScale = 1.08,
+		PressScale = 0.94,
+		HoverZIndexBoost = 1,
+		SelectedStrokeTransparency = 0,
+		SelectedStrokeThickness = 3,
+		NormalStrokeThickness = 1,
+		StateOverlayTransparency = 0.35,
+		DimTransparency = 0.5,
+		FlashTime = 0.12,
+	},
+	Screens = {
+		PadHUD = "Pop",
+		BotSetup = "Pop",
+		MatchHUD = "SlideDown",
+		RoundScreen = "Fade",
+		RulePanel = "Pop",
+		RevealScreen = "Pop",
+		PodiumScreen = "Pop",
+		Toast = "SlideDown",
+		SkipPracticeButton = "Pop",
+	},
 }
 
 Config.Podium = {
@@ -139,6 +273,9 @@ Config.Bots = {
 
 Config.Sounds = {
 	Click = "",
+	Hover = "",
+	Open = "",
+	Close = "",
 	Lock = "",
 	Tick = "",
 	Correct = "",
