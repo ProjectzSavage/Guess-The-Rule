@@ -354,6 +354,10 @@ function UIAnimator.Init(screenGui: ScreenGui)
 			warnAnimator(string.format("configured UI screen %s was not found", screenName))
 			continue
 		end
+		if screenName == "MatchHUD" and Config.UI.GameplayBackdrop.Enabled == true then
+			frame.BackgroundColor3 = Config.UI.GameplayBackdrop.Color
+			frame.BackgroundTransparency = Config.UI.GameplayBackdrop.Transparency
+		end
 		normalizeAnchor(frame)
 		local scale = getOrCreateScale(frame, "AnimScale")
 		local screenState = screenStateFor(frame)
@@ -779,14 +783,27 @@ function UIAnimator.Pulse(object: Instance)
 	local token = state.Token
 	local cfg = Config.UI.Pulse
 	local baseScale = scale.Scale
-	local peak = baseScale * cfg.Scale
-	local grow = TweenService:Create(scale, tweenInfo(cfg.Time * UI_VALUES.Half, cfg.Style, cfg.Direction), { Scale = peak })
+	-- Optional per-object peak supports configured reveal slams without caller-owned tweens.
+	local requestedPulseScale = object:GetAttribute("UIAnimatorPulseScale")
+	local pulseScale = if type(requestedPulseScale) == "number" and requestedPulseScale > UI_VALUES.Zero
+		then requestedPulseScale
+		else cfg.Scale
+	local peak = baseScale * pulseScale
+	local requestedStyle = object:GetAttribute("UIAnimatorPulseStyle")
+	local requestedDirection = object:GetAttribute("UIAnimatorPulseDirection")
+	local requestedSettleStyle = object:GetAttribute("UIAnimatorPulseSettleStyle")
+	local requestedSettleDirection = object:GetAttribute("UIAnimatorPulseSettleDirection")
+	local growStyle = if typeof(requestedStyle) == "EnumItem" then requestedStyle else cfg.Style
+	local growDirection = if typeof(requestedDirection) == "EnumItem" then requestedDirection else cfg.Direction
+	local settleStyle = if typeof(requestedSettleStyle) == "EnumItem" then requestedSettleStyle else cfg.SettleStyle
+	local settleDirection = if typeof(requestedSettleDirection) == "EnumItem" then requestedSettleDirection else cfg.SettleDirection
+	local grow = TweenService:Create(scale, tweenInfo(cfg.Time * UI_VALUES.Half, growStyle, growDirection), { Scale = peak })
 	table.insert(state.Tweens, grow)
 	grow.Completed:Once(function(playbackState)
 		local index = table.find(state.Tweens, grow)
 		if index then table.remove(state.Tweens, index) end
 		if playbackState ~= Enum.PlaybackState.Completed or state.Token ~= token or not object.Parent then return end
-		local settle = TweenService:Create(scale, tweenInfo(cfg.Time * UI_VALUES.Half, cfg.SettleStyle, cfg.SettleDirection), { Scale = baseScale })
+		local settle = TweenService:Create(scale, tweenInfo(cfg.Time * UI_VALUES.Half, settleStyle, settleDirection), { Scale = baseScale })
 		table.insert(state.Tweens, settle)
 		settle.Completed:Once(function()
 			local settleIndex = table.find(state.Tweens, settle)
@@ -832,8 +849,38 @@ function UIAnimator.Stagger(objects: {Instance}, opts: {[string]: any}?)
 	local defaultStep = if UserInputService.TouchEnabled and not UserInputService.MouseEnabled then cfg.MobileStep else cfg.Step
 	local step = if opts and type(opts.Step) == "number" then opts.Step else defaultStep
 	local maximum = if opts and type(opts.Max) == "number" then opts.Max else cfg.Max
+	-- Optional PositionTargets are animated here so callers never manage tweens directly.
+	local positionTargets = if opts then opts.PositionTargets else nil
+	local positionDuration = if opts and type(opts.PositionDuration) == "number"
+		then opts.PositionDuration
+		else Config.UI.CardTween.Time
+	local positionStyle = if opts and typeof(opts.PositionStyle) == "EnumItem"
+		then opts.PositionStyle
+		else Config.UI.CardTween.Style
+	local positionDirection = if opts and typeof(opts.PositionDirection) == "EnumItem"
+		then opts.PositionDirection
+		else Config.UI.CardTween.Direction
+
 	for index, object in ipairs(objects) do
-		UIAnimator.PopIn(object, math.min((index - 1) * step, maximum))
+		local delaySeconds = math.min((index - 1) * step, maximum)
+		UIAnimator.PopIn(object, delaySeconds)
+		local target = if type(positionTargets) == "table" then positionTargets[object] else nil
+		if target and object:IsA("GuiObject") and typeof(target.From) == "UDim2" and typeof(target.To) == "UDim2" then
+			if Config.UI.Enabled ~= true or reducedMotion() then
+				object.Position = target.To
+				continue
+			end
+			local state = getObjectState(object)
+			rememberValue(object, object, "Position")
+			object.Position = target.From
+			local token = state.Token
+			task.delay(delaySeconds, function()
+				if state.Token ~= token or not object.Parent then return end
+				tweenObject(object, object, tweenInfo(positionDuration, positionStyle, positionDirection), {
+					Position = target.To,
+				})
+			end)
+		end
 	end
 end
 

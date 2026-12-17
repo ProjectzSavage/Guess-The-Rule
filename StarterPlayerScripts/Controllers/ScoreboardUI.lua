@@ -1,11 +1,9 @@
--- SCRIPT NAME: ScoreboardUI
--- SCRIPT TYPE: ModuleScript
--- EXACT LOCATION: StarterPlayer.StarterPlayerScripts.Controllers.ScoreboardUI
+--!strict
 
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
-local TweenService = game:GetService("TweenService")
 
 local Config = require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("Config"))
+local UIAnimator = require(script.Parent:WaitForChild("UIAnimator"))
 local ScoreboardUI = {}
 
 local gui: ScreenGui? = nil
@@ -13,132 +11,115 @@ local scoreList: GuiObject? = nil
 local rowTemplate: GuiObject? = nil
 local localParticipantId: string? = nil
 local rowsById: {[string]: GuiObject} = {}
-local activeTweens: {Tween} = {}
 local detachedLayout: UIListLayout? = nil
 local renderToken = 0
 
 local function findNamed(root: Instance?, names: {string}): Instance?
-	if not root then
-		return nil
-	end
+	if not root then return nil end
 	for _, name in ipairs(names) do
 		local object = root:FindFirstChild(name, true)
-		if object then
-			return object
-		end
+		if object then return object end
 	end
 	return nil
 end
 
-local function setText(root: Instance, names: {string}, text: string)
+local function setText(root: Instance, names: {string}, text: string): Instance?
 	local object = findNamed(root, names)
 	if object and (object:IsA("TextLabel") or object:IsA("TextButton") or object:IsA("TextBox")) then
 		object.Text = text
+		return object
 	end
+	return nil
 end
 
-local function cancelTweens()
-	for _, tween in ipairs(activeTweens) do
-		tween:Cancel()
-	end
-	table.clear(activeTweens)
-end
-
-local function restoreLayout()
-	local layout = detachedLayout
-	if layout then
-		detachedLayout = nil
-		if layout.Parent == nil and scoreList and scoreList.Parent then
-			layout.Parent = scoreList
+local function clearRows()
+	for participantId, row in pairs(rowsById) do
+		if row.Parent then
+			UIAnimator.Clear(row)
+			row:Destroy()
 		end
+		rowsById[participantId] = nil
 	end
 end
 
 local function applyLocalHighlight(row: GuiObject, isLocal: boolean)
-	if row:GetAttribute("ScoreboardBaseColor") == nil then
-		row:SetAttribute("ScoreboardBaseColor", row.BackgroundColor3)
-	end
+	if row:GetAttribute("ScoreboardBaseColor") == nil then row:SetAttribute("ScoreboardBaseColor", row.BackgroundColor3) end
 	local baseColor = row:GetAttribute("ScoreboardBaseColor")
 	if typeof(baseColor) == "Color3" then
-		row.BackgroundColor3 = if isLocal then Color3.fromRGB(59, 54, 38) else baseColor
+		row.BackgroundColor3 = if isLocal then Config.Podium.LocalHighlightBackgroundColor else baseColor
 	end
 	local stroke = row:FindFirstChildWhichIsA("UIStroke", true)
 	if stroke then
 		stroke.Thickness = if isLocal then 2 else 1
-		stroke.Color = if isLocal then Color3.fromRGB(255, 215, 0) else Color3.fromRGB(90, 105, 125)
-	end
-end
-
-local function removeAbsentRows(validIds: {[string]: boolean})
-	for participantId, row in pairs(rowsById) do
-		if not validIds[participantId] then
-			row:Destroy()
-			rowsById[participantId] = nil
-		end
+		stroke.Color = if isLocal then Config.Podium.LocalHighlightColor else Config.Podium.DefaultStrokeColor
 	end
 end
 
 local function copyAndSort(standings: any): {any}
 	local result = {}
-	if type(standings) ~= "table" then
-		return result
-	end
+	if type(standings) ~= "table" then return result end
 	for _, entry in ipairs(standings) do
-		if type(entry) == "table" and type(entry.id) == "string" then
-			table.insert(result, entry)
-		end
+		if type(entry) == "table" and type(entry.id) == "string" then table.insert(result, entry) end
 	end
 	table.sort(result, function(left, right)
 		local leftScore = tonumber(left.score) or 0
 		local rightScore = tonumber(right.score) or 0
-		if leftScore ~= rightScore then
-			return leftScore > rightScore
-		end
+		if leftScore ~= rightScore then return leftScore > rightScore end
 		local leftRank = tonumber(left.rank) or math.huge
 		local rightRank = tonumber(right.rank) or math.huge
-		if leftRank ~= rightRank then
-			return leftRank < rightRank
-		end
+		if leftRank ~= rightRank then return leftRank < rightRank end
 		return tostring(left.name or "") < tostring(right.name or "")
 	end)
 	return result
 end
 
-local function targetPosition(index: number, row: GuiObject, layout: UIListLayout?): UDim2
-	local parent = row.Parent
-	local parentHeight = if parent and parent:IsA("GuiObject") then parent.AbsoluteSize.Y else 0
-	local rowHeight = row.AbsoluteSize.Y
-	if rowHeight <= 0 and parentHeight > 0 and rowTemplate then
-		rowHeight = rowTemplate.Size.Y.Scale * parentHeight + rowTemplate.Size.Y.Offset
-	end
-	if rowHeight <= 0 then
-		rowHeight = 36
-	end
-	local paddingPixels = 0
-	if layout and parentHeight > 0 then
-		paddingPixels = layout.Padding.Scale * parentHeight + layout.Padding.Offset
-	end
-	local yScale = if parentHeight > 0 then ((index - 1) * (rowHeight + paddingPixels)) / parentHeight else 0
-	return UDim2.new(row.Position.X.Scale, row.Position.X.Offset, yScale, 0)
+local function rowHeightScale(parent: GuiObject): number
+	if not rowTemplate then return Config.UI.Stagger.Step end
+	local height = parent.AbsoluteSize.Y
+	if height <= 0 then height = gui and gui.AbsoluteSize.Y or 0 end
+	local size = rowTemplate.Size.Y
+	if size.Scale > 0 then return size.Scale end
+	if height > 0 then return size.Offset / height end
+	return Config.UI.Stagger.Step
 end
 
-local function updateRow(row: GuiObject, entry: {[string]: any}, rank: number)
+local function targetPosition(index: number, row: GuiObject): UDim2
+	local parent = row.Parent
+	if not parent or not parent:IsA("GuiObject") or not rowTemplate then return row.Position end
+	local height = parent.AbsoluteSize.Y
+	if height <= 0 then height = gui and gui.AbsoluteSize.Y or 1 end
+	local rowHeight = rowHeightScale(parent)
+	local paddingScale = 0
+	if detachedLayout then
+		paddingScale = detachedLayout.Padding.Scale + detachedLayout.Padding.Offset / math.max(height, 1)
+	end
+	local y = (index - 1) * (rowHeight + paddingScale)
+	return UDim2.new(rowTemplate.Position.X.Scale, rowTemplate.Position.X.Offset, y, 0)
+end
+
+local function updateRow(row: GuiObject, entry: {[string]: any}, rank: number): (Instance?, number)
 	row.LayoutOrder = rank
 	row.Visible = true
 	setText(row, { "RankLabel", "PlaceLabel" }, tostring(tonumber(entry.rank) or rank))
 	setText(row, { "NameLabel", "PlayerNameLabel" }, tostring(entry.name or ""))
-	setText(row, { "ScoreLabel", "PointsLabel" }, tostring(tonumber(entry.score) or 0))
+	local oldScore = tonumber(row:GetAttribute("ScoreValue")) or 0
+	local score = tonumber(entry.score) or 0
+	local scoreLabel = setText(row, { "ScoreLabel", "PointsLabel" }, tostring(score))
+	row:SetAttribute("ScoreValue", score)
 	applyLocalHighlight(row, entry.id == localParticipantId)
+	return scoreLabel, oldScore
 end
 
 function ScoreboardUI.Init(screenGui: ScreenGui)
+	clearRows()
+	scoreList = nil
+	rowTemplate = nil
+	detachedLayout = nil
 	gui = screenGui
 	local root = findNamed(gui, { "MatchHUD" }) or gui
 	local list = findNamed(root, { "ScoreList" })
 	local template = findNamed(gui, { "ScoreRowTemplate" })
-	if list and list:IsA("GuiObject") then
-		scoreList = list
-	end
+	if list and list:IsA("GuiObject") then scoreList = list end
 	if template and template:IsA("GuiObject") then
 		rowTemplate = template
 		rowTemplate.Visible = false
@@ -147,12 +128,14 @@ function ScoreboardUI.Init(screenGui: ScreenGui)
 		warn(string.format("%s: ScoreboardUI requires MatchHUD.ScoreList and ScoreRowTemplate", Config.Game.DisplayName))
 		return
 	end
-	setText(screenGui, { "ScoreboardTitle", "ScoreListTitle" }, string.format("%s — STANDINGS", Config.Game.DisplayName))
-	local layout = scoreList:FindFirstChildWhichIsA("UIListLayout")
-	if not layout then
-		warn(string.format("%s: ScoreList needs a UIListLayout", Config.Game.DisplayName))
+	local title = setText(screenGui, { "ScoreboardTitle", "ScoreListTitle" }, string.format("%s — STANDINGS", Config.Game.DisplayName))
+	if title then UIAnimator.FadeText(title, title.Text) end
+	detachedLayout = scoreList:FindFirstChildWhichIsA("UIListLayout")
+	if detachedLayout then
+		detachedLayout.SortOrder = Enum.SortOrder.LayoutOrder
+		detachedLayout.Enabled = false
 	else
-		layout.SortOrder = Enum.SortOrder.LayoutOrder
+		warn(string.format("%s: ScoreList has no UIListLayout; rows will still be placed manually", Config.Game.DisplayName))
 	end
 end
 
@@ -161,30 +144,28 @@ function ScoreboardUI.OnMatchStarted(payload: {[string]: any})
 end
 
 function ScoreboardUI.OnScoreUpdate(payload: {[string]: any})
-	if not scoreList or not rowTemplate or type(payload) ~= "table" then
-		return
-	end
+	if not scoreList or not rowTemplate or type(payload) ~= "table" then return end
 	local standings = copyAndSort(payload.standings)
-	if #standings == 0 then
-		return
-	end
-
+	if #standings == 0 then return end
 	renderToken += 1
 	local token = renderToken
-	cancelTweens()
-	restoreLayout()
-	local layout = scoreList:FindFirstChildWhichIsA("UIListLayout")
-	if layout then
-		detachedLayout = layout
-		layout.Parent = nil
-	end
-
 	local validIds: {[string]: boolean} = {}
-	for _, entry in ipairs(standings) do
-		validIds[entry.id] = true
-	end
-	removeAbsentRows(validIds)
+	for _, entry in ipairs(standings) do validIds[entry.id] = true end
 
+	for participantId, row in pairs(rowsById) do
+		if not validIds[participantId] then
+			rowsById[participantId] = nil
+			if row.Parent then
+				UIAnimator.Close(row, false, function()
+					if row.Parent then row:Destroy() end
+				end)
+			end
+		end
+	end
+
+	local movingRows: {Instance} = {}
+	local positionTargets: {[Instance]: {From: UDim2, To: UDim2}} = {}
+	local newRows: {GuiObject} = {}
 	for index, entry in ipairs(standings) do
 		local row = rowsById[entry.id]
 		local isNew = row == nil
@@ -194,42 +175,48 @@ function ScoreboardUI.OnScoreUpdate(payload: {[string]: any})
 			row.Name = "ScoreRow_" .. entry.id
 			row.Visible = true
 			row.Parent = scoreList
+			row.Position = targetPosition(index, row)
 			rowsById[entry.id] = row
+			table.insert(newRows, row)
 		else
 			oldPosition = row.Position
 		end
-		updateRow(row, entry, index)
-		local destination = targetPosition(index, row, layout)
-		if isNew then
-			row.Position = UDim2.new(destination.X.Scale, destination.X.Offset, destination.Y.Scale, destination.Y.Offset - row.AbsoluteSize.Y * 0.2)
-			row.BackgroundTransparency = 1
+		local scoreLabel, oldScore = updateRow(row, entry, index)
+		local score = tonumber(entry.score) or 0
+		local destination = targetPosition(index, row)
+		if not isNew and oldPosition and oldPosition ~= destination then
+			table.insert(movingRows, row)
+			positionTargets[row] = { From = oldPosition, To = destination }
 		else
-			row.Position = oldPosition or row.Position
+			row.Position = destination
 		end
-		local tween = TweenService:Create(row, TweenInfo.new(0.28, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
-			Position = destination,
-			BackgroundTransparency = if isNew then rowTemplate.BackgroundTransparency else row.BackgroundTransparency,
-		})
-		table.insert(activeTweens, tween)
-		tween:Play()
+		if scoreLabel and score > oldScore then
+			local animatedScoreLabel = scoreLabel
+			UIAnimator.CountUp(animatedScoreLabel, oldScore, score)
+			task.delay(Config.UI.CountUp.Time + Config.UI.Stagger.Step, function()
+				if token == renderToken and animatedScoreLabel.Parent then UIAnimator.Pulse(animatedScoreLabel) end
+			end)
+		end
 	end
 
-	task.delay(0.3, function()
-		if token == renderToken then
-			restoreLayout()
-		end
-	end)
+	if #movingRows > 0 then
+		UIAnimator.Stagger(movingRows, {
+			PositionTargets = positionTargets,
+			PositionDuration = Config.UI.CardTween.Time,
+			PositionStyle = Config.UI.CardTween.Style,
+			PositionDirection = Config.UI.CardTween.Direction,
+			Step = Config.UI.Stagger.Step,
+		})
+	end
+	for _, row in ipairs(newRows) do
+		UIAnimator.Open(row)
+	end
 end
 
 function ScoreboardUI.OnMatchEnded(_payload: any?)
 	renderToken += 1
-	cancelTweens()
-	for participantId, row in pairs(rowsById) do
-		row:Destroy()
-		rowsById[participantId] = nil
-	end
+	clearRows()
 	localParticipantId = nil
-	restoreLayout()
 end
 
 return ScoreboardUI

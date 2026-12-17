@@ -104,6 +104,19 @@ Config.UI = {
 		SettleStyle = Enum.EasingStyle.Quad,
 		SettleDirection = Enum.EasingDirection.Out,
 	},
+	BadgeSlam = {
+		Scale = 1.6,
+		Style = Enum.EasingStyle.Back,
+		Direction = Enum.EasingDirection.Out,
+		SettleStyle = Enum.EasingStyle.Back,
+		SettleDirection = Enum.EasingDirection.Out,
+	},
+	BigPointsPulse = {
+		Scale = 1.35,
+	},
+	LegendaryPulse = {
+		Scale = 1.18,
+	},
 	PopIn = {
 		Time = 0.28,
 		Style = Enum.EasingStyle.Back,
@@ -135,6 +148,17 @@ Config.UI = {
 	},
 	Toast = {
 		Duration = 3,
+	},
+	Reveal = {
+		StageDelay = 0.8,
+	},
+	Countdown = {
+		UrgentUnder = 4,
+	},
+	GameplayBackdrop = {
+		Enabled = true,
+		Color = Color3.fromRGB(16, 20, 28),
+		Transparency = 0.45,
 	},
 	HoverSoundThrottle = 0.05,
 	Card = {
@@ -182,6 +206,11 @@ Config.Podium = {
 	LocalHighlightColor = Color3.fromRGB(255, 215, 0),
 	LocalHighlightBackgroundColor = Color3.fromRGB(59, 54, 38),
 	DefaultStrokeColor = Color3.fromRGB(100, 110, 130),
+}
+
+Config.UI.Podium = {
+	RiseTime = Config.Podium.RiseTime,
+	ConfettiDuration = Config.Podium.ConfettiDuration,
 }
 
 Config.Network = {
