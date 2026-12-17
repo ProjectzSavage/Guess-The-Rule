@@ -838,6 +838,7 @@ local function animateScaleBatch(objects: {Instance}, opts: {[string]: any}?, is
 		local delaySeconds = math.min((index - 1) * step, maximum)
 		local function begin()
 			if state.Token ~= token or not object.Parent then return end
+			if not isOut then object.Visible = true end
 			if instant or duration <= 0 then
 				if isOut then
 					if shouldScale then snapshot.Scale.Scale = 0 end
@@ -1057,6 +1058,7 @@ function UIAnimator.FadeText(label: Instance, newText: string)
 	local ownerState = getObjectState(label)
 	rememberValue(label, label, "Text")
 	rememberValue(label, label, "TextTransparency")
+	rememberValue(label, label, "TextColor3")
 	cancelTweens(label)
 	local token = ownerState.Token
 	local originalTransparency = label.TextTransparency
