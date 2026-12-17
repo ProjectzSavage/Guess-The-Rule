@@ -44,6 +44,7 @@ type ButtonBinding = {
 	Connections: {RBXScriptConnection},
 	Hovered: boolean,
 	Pressed: boolean,
+	NoScale: boolean,
 }
 
 local gui: ScreenGui? = nil
@@ -91,6 +92,38 @@ local function getObjectState(object: Instance): ObjectState
 	return state
 end
 
+local BASE_ATTRIBUTES: {[string]: string} = {
+	TextColor3 = "BaseTextColor",
+	TextStrokeColor3 = "BaseTextStrokeColor",
+	TextTransparency = "BaseTextTransparency",
+	TextStrokeTransparency = "BaseTextStrokeTransparency",
+	Size = "BaseSize",
+	Position = "BasePosition",
+	Rotation = "BaseRotation",
+	ZIndex = "BaseZIndex",
+	BackgroundTransparency = "BaseBackgroundTransparency",
+	BackgroundColor3 = "BaseBackgroundColor",
+	ImageTransparency = "BaseImageTransparency",
+	ImageColor3 = "BaseImageColor",
+	GroupTransparency = "BaseGroupTransparency",
+	Thickness = "BaseStrokeThickness",
+	Transparency = "BaseStrokeTransparency",
+	Color = "BaseStrokeColor",
+	Scale = "BaseScale",
+}
+
+local function designValue(target: Instance, property: string): any
+	local attribute = BASE_ATTRIBUTES[property]
+	if attribute then
+		local value = target:GetAttribute(attribute)
+		if value ~= nil then return value end
+	end
+	local ok, value = pcall(function()
+		return (target :: any)[property]
+	end)
+	return if ok then value else nil
+end
+
 local function rememberValue(owner: Instance, target: Instance, property: string)
 	local state = getObjectState(owner)
 	local byProperty = state.RestoreKeys[target]
@@ -101,10 +134,8 @@ local function rememberValue(owner: Instance, target: Instance, property: string
 	if byProperty[property] then
 		return
 	end
-	local ok, value = pcall(function()
-		return (target :: any)[property]
-	end)
-	if ok then
+	local value = designValue(target, property)
+	if value ~= nil then
 		byProperty[property] = true
 		table.insert(state.RestoreValues, {
 			Object = target,
@@ -162,12 +193,56 @@ local function getOrCreateScale(parent: Instance, name: string): UIScale
 	local scale = Instance.new("UIScale")
 	scale.Name = name
 	scale.Scale = UI_VALUES.One
+	scale:SetAttribute("BaseScale", UI_VALUES.One)
 	scale.Parent = parent
 	return scale
 end
 
-local function appendTransparency(values: {RestoreValue}, object: Instance, property: string)
+local function setDesignAttribute(object: Instance, property: string)
+	local attribute = BASE_ATTRIBUTES[property]
+	if not attribute or object:GetAttribute(attribute) ~= nil then return end
 	local value = safeGetProperty(object, property)
+	if value ~= nil then object:SetAttribute(attribute, value) end
+end
+
+local function snapshotObjectDesign(object: Instance)
+	local activeState = objectStates[object]
+	if activeState and #activeState.Tweens > 0 then return end
+	if object:IsA("GuiObject") then
+		for _, property in ipairs({ "Size", "Position", "Rotation", "ZIndex", "BackgroundTransparency", "BackgroundColor3" }) do
+			setDesignAttribute(object, property)
+		end
+	end
+	if object:IsA("TextLabel") or object:IsA("TextButton") or object:IsA("TextBox") then
+		for _, property in ipairs({ "TextColor3", "TextStrokeColor3", "TextTransparency", "TextStrokeTransparency" }) do
+			setDesignAttribute(object, property)
+		end
+	end
+	if object:IsA("ImageLabel") or object:IsA("ImageButton") then
+		for _, property in ipairs({ "ImageColor3", "ImageTransparency" }) do
+			setDesignAttribute(object, property)
+		end
+	end
+	if object:IsA("CanvasGroup") then setDesignAttribute(object, "GroupTransparency") end
+	if object:IsA("UIStroke") then
+		for _, property in ipairs({ "Thickness", "Transparency", "Color" }) do
+			if property == "Color" then
+				if object:GetAttribute("BaseStrokeColor") == nil then object:SetAttribute("BaseStrokeColor", object.Color) end
+			else
+				setDesignAttribute(object, property)
+			end
+		end
+	end
+	if object:IsA("UIScale") then setDesignAttribute(object, "Scale") end
+end
+
+local function snapshotDesign(root: Instance)
+	snapshotObjectDesign(root)
+	for _, descendant in ipairs(root:GetDescendants()) do snapshotObjectDesign(descendant) end
+end
+
+local function appendTransparency(values: {RestoreValue}, object: Instance, property: string)
+	local value = designValue(object, property)
 	if type(value) == "number" then
 		table.insert(values, { Object = object, Property = property, Value = value })
 	end
@@ -282,8 +357,8 @@ local function screenStateFor(frame: GuiObject): ScreenState
 		Token = 0,
 		Open = false,
 		Closing = false,
-		BasePosition = frame.Position,
-		BaseScale = scale.Scale,
+		BasePosition = designValue(frame, "Position") or frame.Position,
+		BaseScale = designValue(scale, "Scale") or scale.Scale,
 		FadeValues = captureFadeValues(frame),
 	}
 	screenStates[frame] = state
@@ -333,10 +408,46 @@ local function doneCallback(callback: (() -> ())?)
 	end
 end
 
+function UIAnimator.SnapshotDesign(root: Instance)
+	if root then snapshotDesign(root) end
+end
+
+function UIAnimator.RestoreDesign(root: Instance)
+	if not root then return end
+	snapshotDesign(root)
+	local objects: {Instance} = { root }
+	for _, descendant in ipairs(root:GetDescendants()) do table.insert(objects, descendant) end
+	for _, object in ipairs(objects) do
+		for property, attribute in pairs(BASE_ATTRIBUTES) do
+			local value = object:GetAttribute(attribute)
+			if value ~= nil then setProperty(object, property, value) end
+		end
+		local strokeColor = object:GetAttribute("BaseStrokeColor")
+		if strokeColor ~= nil and object:IsA("UIStroke") then object.Color = strokeColor end
+	end
+end
+
+function UIAnimator.SetHidden(root: GuiObject, hidden: boolean)
+	if not root or not root.Parent then return end
+	snapshotDesign(root)
+	local values = captureFadeValues(root)
+	if hidden then
+		setFade(values, UI_VALUES.One)
+	else
+		restoreFade(values)
+	end
+end
+
+function UIAnimator.Cancel(object: Instance)
+	if not object then return end
+	cancelTweens(object)
+end
+
 function UIAnimator.Init(screenGui: ScreenGui, config: any)
 	assert(type(config) == "table" and type(config.UI) == "table", "UIAnimator.Init requires the shared Config module")
 	Config = config
 	UI_VALUES = config.UI.Values
+	snapshotDesign(screenGui)
 	if autoBindConnection then
 		autoBindConnection:Disconnect()
 		autoBindConnection = nil
@@ -355,8 +466,8 @@ function UIAnimator.Init(screenGui: ScreenGui, config: any)
 		end
 		local scale = getOrCreateScale(frame, "AnimScale")
 		local screenState = screenStateFor(frame)
-		screenState.BasePosition = frame.Position
-		screenState.BaseScale = scale.Scale
+		screenState.BasePosition = designValue(frame, "Position") or frame.Position
+		screenState.BaseScale = designValue(scale, "Scale") or scale.Scale
 		screenState.FadeValues = captureFadeValues(frame)
 		rememberFadeValues(frame, screenState.FadeValues)
 		rememberValue(frame, frame, "Position")
@@ -556,6 +667,10 @@ local function updateButton(binding: ButtonBinding)
 		return
 	end
 	applyDisabledVisual(binding, false)
+	if binding.NoScale then
+		binding.Scale.Scale = binding.BaseScale
+		return
+	end
 	if binding.Pressed then
 		tweenButtonScale(binding, Config.UI.Press.Scale, Config.UI.Press.Time, Config.UI.Press.Style, Config.UI.Press.Direction)
 	elseif binding.Hovered then
@@ -585,27 +700,28 @@ function UIAnimator.BindButton(button: GuiButton)
 		return
 	end
 	local scale = getOrCreateScale(button, "ButtonScale")
-	local textColor: Color3? = if button:IsA("TextButton") then button.TextColor3 else nil
-	local textTransparency: number? = if button:IsA("TextButton") then button.TextTransparency else nil
-	local imageColor: Color3? = if button:IsA("ImageButton") then button.ImageColor3 else nil
-	local imageTransparency: number? = if button:IsA("ImageButton") then button.ImageTransparency else nil
+	local textColor: Color3? = if button:IsA("TextButton") then designValue(button, "TextColor3") else nil
+	local textTransparency: number? = if button:IsA("TextButton") then designValue(button, "TextTransparency") else nil
+	local imageColor: Color3? = if button:IsA("ImageButton") then designValue(button, "ImageColor3") else nil
+	local imageTransparency: number? = if button:IsA("ImageButton") then designValue(button, "ImageTransparency") else nil
 	local stroke = button:FindFirstChildWhichIsA("UIStroke", true)
 	local binding: ButtonBinding = {
 		Button = button,
 		Scale = scale,
-		BaseScale = scale.Scale,
-		BaseBackgroundColor = button.BackgroundColor3,
-		BaseBackgroundTransparency = button.BackgroundTransparency,
+		BaseScale = designValue(scale, "Scale") or scale.Scale,
+		BaseBackgroundColor = designValue(button, "BackgroundColor3") or button.BackgroundColor3,
+		BaseBackgroundTransparency = designValue(button, "BackgroundTransparency") or button.BackgroundTransparency,
 		BaseTextColor = textColor,
 		BaseTextTransparency = textTransparency,
 		BaseImageColor = imageColor,
 		BaseImageTransparency = imageTransparency,
 		Stroke = stroke,
-		BaseStrokeThickness = if stroke then stroke.Thickness else nil,
-		BaseStrokeTransparency = if stroke then stroke.Transparency else nil,
+		BaseStrokeThickness = if stroke then designValue(stroke, "Thickness") else nil,
+		BaseStrokeTransparency = if stroke then designValue(stroke, "Transparency") else nil,
 		Connections = {},
 		Hovered = false,
 		Pressed = false,
+		NoScale = button:GetAttribute("UIAnimatorNoScale") == true,
 	}
 	buttonBindings[button] = binding
 	getObjectState(button)
@@ -678,6 +794,7 @@ function UIAnimator.AutoBind(root: Instance)
 		end
 	end
 	autoBindConnection = root.DescendantAdded:Connect(function(object)
+		snapshotObjectDesign(object)
 		if object:IsA("GuiButton") then
 			UIAnimator.BindButton(object)
 		end
@@ -702,7 +819,7 @@ function UIAnimator.Pulse(object: Instance)
 	state.Token += 1
 	local token = state.Token
 	local cfg = Config.UI.Pulse
-	local baseScale = scale.Scale
+	local baseScale = designValue(scale, "Scale") or scale.Scale
 	-- Optional per-object peak supports configured reveal slams without caller-owned tweens.
 	local requestedPulseScale = object:GetAttribute("UIAnimatorPulseScale")
 	local pulseScale = if type(requestedPulseScale) == "number" and requestedPulseScale > UI_VALUES.Zero
@@ -754,7 +871,7 @@ function UIAnimator.PopIn(object: Instance, delaySeconds: number?)
 	local cfg = Config.UI.PopIn
 	local tokenState = getObjectState(object)
 	rememberValue(object, scale, "Scale")
-	local baseScale = scale.Scale
+	local baseScale = designValue(scale, "Scale") or scale.Scale
 	cancelTweens(object)
 	local token = tokenState.Token
 	task.delay(math.max(UI_VALUES.Zero, delaySeconds or UI_VALUES.Zero), function()
@@ -787,7 +904,7 @@ local function scaleSnapshotFor(object: GuiObject): any
 	rememberFadeValues(object, fadeValues)
 	local snapshot = {
 		Scale = scale,
-		BaseScale = scale.Scale,
+		BaseScale = designValue(scale, "Scale") or scale.Scale,
 		FadeValues = fadeValues,
 		Buttons = buttonValues,
 	}
@@ -831,6 +948,13 @@ local function animateScaleBatch(objects: {Instance}, opts: {[string]: any}?, is
 		if completed == #validObjects and onDone then onDone() end
 	end
 	for index, object in ipairs(validObjects) do
+		if not isOut and opts and opts.Reset == true then
+			local resetSnapshot = scaleSnapshotFor(object)
+			cancelTweens(object)
+			scaleSnapshots[object] = resetSnapshot
+			resetSnapshot.Scale.Scale = UI_VALUES.Zero
+			setFade(resetSnapshot.FadeValues, UI_VALUES.One)
+		end
 		local snapshot = scaleSnapshotFor(object)
 		local state = getObjectState(object)
 		cancelTweens(object)
@@ -994,7 +1118,7 @@ function UIAnimator.Shake(object: Instance)
 	cancelTweens(object)
 	local token = state.Token
 	local cfg = Config.UI.Shake
-	local base = state.BasePosition or object.Position
+	local base = designValue(object, "Position") or state.BasePosition or object.Position
 	state.BasePosition = base
 	local offset = cfg.Offset
 	task.spawn(function()
@@ -1014,15 +1138,24 @@ end
 
 function UIAnimator.CountUp(label: Instance, fromValue: number, targetValue: number, formatter: ((number) -> string)?)
 	if not (label:IsA("TextLabel") or label:IsA("TextButton") or label:IsA("TextBox")) then return end
+	snapshotObjectDesign(label)
 	local textLabel = label :: TextLabel
 	local format = formatter or function(value: number): string return tostring(math.floor(value)) end
+	local ownerState = getObjectState(label)
+	rememberValue(label, label, "Text")
+	rememberValue(label, label, "TextColor3")
+	rememberValue(label, label, "TextStrokeColor3")
+	rememberValue(label, label, "TextTransparency")
+	rememberValue(label, label, "TextStrokeTransparency")
 	if Config.UI.Enabled ~= true or Config.UI.ReducedMotion == true then
 		cancelTweens(label)
+		label.TextTransparency = designValue(label, "TextTransparency") or label.TextTransparency
+		label.TextColor3 = designValue(label, "TextColor3") or label.TextColor3
+		label.TextStrokeColor3 = designValue(label, "TextStrokeColor3") or label.TextStrokeColor3
+		label.TextStrokeTransparency = designValue(label, "TextStrokeTransparency") or label.TextStrokeTransparency
 		textLabel.Text = format(targetValue)
 		return
 	end
-	local ownerState = getObjectState(label)
-	rememberValue(label, label, "Text")
 	cancelTweens(label)
 	local token = ownerState.Token
 	local counter = Instance.new("NumberValue")
@@ -1049,19 +1182,27 @@ end
 
 function UIAnimator.FadeText(label: Instance, newText: string)
 	if not (label:IsA("TextLabel") or label:IsA("TextButton") or label:IsA("TextBox")) then return end
+	snapshotObjectDesign(label)
 	local textLabel = label :: TextLabel
-	if Config.UI.Enabled ~= true then
-		cancelTweens(label)
-		textLabel.Text = newText
-		return
-	end
 	local ownerState = getObjectState(label)
 	rememberValue(label, label, "Text")
 	rememberValue(label, label, "TextTransparency")
 	rememberValue(label, label, "TextColor3")
+	rememberValue(label, label, "TextStrokeColor3")
+	rememberValue(label, label, "TextStrokeTransparency")
+	local originalTransparency = designValue(label, "TextTransparency") or label.TextTransparency
+	if Config.UI.Enabled ~= true then
+		cancelTweens(label)
+		label.TextTransparency = originalTransparency
+		label.TextColor3 = designValue(label, "TextColor3") or label.TextColor3
+		label.TextStrokeColor3 = designValue(label, "TextStrokeColor3") or label.TextStrokeColor3
+		label.TextStrokeTransparency = designValue(label, "TextStrokeTransparency") or label.TextStrokeTransparency
+		textLabel.Text = newText
+		return
+	end
 	cancelTweens(label)
+	label.TextTransparency = originalTransparency
 	local token = ownerState.Token
-	local originalTransparency = label.TextTransparency
 	local cfg = Config.UI.FadeText
 	local duration = if reducedMotion() then Config.UI.ReducedMotionTime else cfg.Time
 	local fadeOut = TweenService:Create(label, tweenInfo(duration * UI_VALUES.Half, cfg.Style, cfg.Direction), { TextTransparency = UI_VALUES.One })
@@ -1094,8 +1235,9 @@ function UIAnimator.Clear(object: Instance)
 				setProperty(restore.Object, restore.Property, restore.Value)
 			end
 		end
-		if state.BasePosition and object:IsA("GuiObject") and object.Parent then
-			object.Position = state.BasePosition
+		local basePosition = designValue(object, "Position") or state.BasePosition
+		if basePosition and object:IsA("GuiObject") and object.Parent then
+			object.Position = basePosition
 		end
 	end
 	local binding = buttonBindings[object :: any]
@@ -1116,6 +1258,7 @@ function UIAnimator.Clear(object: Instance)
 		if scale and scale:IsA("UIScale") then scale.Scale = screenState.BaseScale end
 		if object:IsA("GuiObject") then object.Position = screenState.BasePosition end
 	end
+	if object.Parent then UIAnimator.RestoreDesign(object) end
 	if object:IsA("GuiObject") then scaleSnapshots[object] = nil end
 end
 

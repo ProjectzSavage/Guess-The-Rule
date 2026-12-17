@@ -223,6 +223,7 @@ local function makeResultRow(result: {[string]: any}, index: number, practice: b
 	local container = findRevealElement({ "ResultsList" })
 	if not template or not template:IsA("GuiObject") or not container then return end
 	local row = template:Clone()
+	if UIAnimator.SnapshotDesign then UIAnimator.SnapshotDesign(row) end
 	row.Name = "ResultRow_" .. tostring(result.id or index)
 	row.Visible = true
 	row.LayoutOrder = index
@@ -432,6 +433,9 @@ end
 function RevealUI.SetDependencies(uiControllerModule: any, soundControllerModule: any)
 	uiController = uiControllerModule
 	soundController = soundControllerModule
+	if uiController and type(uiController.RegisterPodiumCleanup) == "function" then
+		uiController.RegisterPodiumCleanup("RevealUI", function() RevealUI.OnPodiumShow() end)
+	end
 end
 
 function RevealUI.SetRemotes(remoteMap: {[string]: RemoteEvent})
@@ -475,6 +479,17 @@ function RevealUI.OnMatchStarted(payload: {[string]: any})
 	skipSent = false
 	currentIsPractice = false
 	clearRevealScreen()
+end
+
+function RevealUI.OnPodiumShow(_payload: any?)
+	cancelGrowTransition()
+	animationToken += 1
+	revealToken += 1
+	legendaryLoopToken += 1
+	stopLegendaryLoop()
+	skipSent = false
+	currentIsPractice = false
+	closeSkipButton()
 end
 
 function RevealUI.OnRoundStart(_payload: any?)

@@ -55,6 +55,16 @@ Config.UI = {
 		GridStep = 0.008,
 		ReturnTime = 0.3,
 		ExamplesDim = 1,
+		MaxHeightFraction = 0.62,
+		Padding = 0.04,
+	},
+	TimerPulse = {
+		Enabled = true,
+		LastSeconds = 5,
+	},
+	Colors = {
+		Text = Color3.new(1, 1, 1),
+		Urgent = Color3.fromRGB(255, 95, 95),
 	},
 	Values = {
 		Zero = 0,

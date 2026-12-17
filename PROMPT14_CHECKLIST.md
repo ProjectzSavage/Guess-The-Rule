@@ -1,1 +1,5 @@
 - [x] Card focus works even when ExamplesPanel is absent; required/optional references resolved once in Init; missing items warn once with the parent's child list.
+- [ ] Exactly one countdown owner per label; Skip Practice mid-reveal produces a clean Round 1 intro countdown.
+- [ ] Labels always restore to their Base* design colors after any animation; nothing turns black.
+- [ ] Focused card fits inside FocusLayer, is opaque, no ghost card, no scrollbar; Return always restores the full grid and destroys the clone; failsafe timers prevent stuck states.
+- [ ] Grid cards hover/press (clones included); disabled during Intro/Focused/Locked.

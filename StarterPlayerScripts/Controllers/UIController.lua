@@ -10,6 +10,8 @@ local soundController: any = nil
 local uiAnimator: any = nil
 local screenState = "Lobby"
 local timerToken = 0
+local activeTimers: {[Instance]: any} = setmetatable({}, { __mode = "k" })
+local podiumCleanupHandlers: {[string]: () -> ()} = {}
 local toastToken = 0
 local localParticipantId: string? = nil
 
@@ -68,7 +70,74 @@ local function stateTargetSet(names: {string}): {[string]: boolean}
 	return result
 end
 
+function UIController.StopTimer(label: Instance?)
+	if label then
+		local state = activeTimers[label]
+		if state then
+			state.Token += 1
+			activeTimers[label] = nil
+		end
+		if uiAnimator and type(uiAnimator.Cancel) == "function" then uiAnimator.Cancel(label) end
+		if uiAnimator and type(uiAnimator.RestoreDesign) == "function" then uiAnimator.RestoreDesign(label) end
+		return
+	end
+	for activeLabel, state in pairs(activeTimers) do
+		state.Token += 1
+		activeTimers[activeLabel] = nil
+		if uiAnimator and type(uiAnimator.Cancel) == "function" then uiAnimator.Cancel(activeLabel) end
+		if uiAnimator and type(uiAnimator.RestoreDesign) == "function" then uiAnimator.RestoreDesign(activeLabel) end
+	end
+	timerToken += 1
+end
+
+function UIController.StartTimer(label: Instance, endsAt: number, opts: {[string]: any}?)
+	if not label or not label.Parent or not (label:IsA("TextLabel") or label:IsA("TextButton") or label:IsA("TextBox")) then
+		return
+	end
+	if type(endsAt) ~= "number" or endsAt ~= endsAt then return end
+	UIController.StopTimer(label)
+	timerToken += 1
+	local state = { Token = timerToken }
+	activeTimers[label] = state
+	local token = state.Token
+	local pulseOptions = opts or {}
+	local formatter = if type(pulseOptions.Format) == "function" then pulseOptions.Format else function(second: number): string return tostring(second) end
+	label.Visible = true
+	local initialRemaining = math.max(0, endsAt - workspace:GetServerTimeNow())
+	local initialSecond = math.ceil(initialRemaining)
+	local formatOk, initialText = pcall(formatter, initialSecond)
+	label.Text = if formatOk and type(initialText) == "string" then initialText else tostring(initialSecond)
+	task.spawn(function()
+		local lastSecond: number? = nil
+		local lastPulseSecond: number? = nil
+		while activeTimers[label] == state and state.Token == token and label.Parent do
+			local remaining = math.max(0, endsAt - workspace:GetServerTimeNow())
+			local second = math.ceil(remaining)
+			if lastSecond ~= nil then second = math.min(lastSecond, second) end
+			if second ~= lastSecond then
+				lastSecond = second
+				local formatSuccess, formatted = pcall(formatter, second)
+				label.Text = if formatSuccess and type(formatted) == "string" then formatted else tostring(second)
+				local pulseConfig = Config.UI.TimerPulse
+				if pulseOptions.Pulse == true and pulseConfig and pulseConfig.Enabled == true
+					and second > 0 and second <= pulseConfig.LastSeconds and second ~= lastPulseSecond then
+					lastPulseSecond = second
+					if uiAnimator and type(uiAnimator.Pulse) == "function" then uiAnimator.Pulse(label) end
+				end
+			end
+			if remaining <= 0 then break end
+			local untilNextSecond = remaining - math.max(0, second - 1)
+			task.wait(math.max(0.025, math.min(remaining, untilNextSecond)))
+		end
+		if activeTimers[label] ~= state or state.Token ~= token or not label.Parent or state.Completed then return end
+		state.Completed = true
+		local callback = pulseOptions.OnDone
+		if type(callback) == "function" then callback() end
+	end)
+end
+
 function UIController.SetState(name: string, immediate: boolean?): boolean
+	UIController.StopTimer()
 	if not gui then return false end
 	local targetNames = stateFrames[name]
 	if not targetNames then
@@ -182,20 +251,14 @@ function UIController.Show(name: string)
 	if not wasVisible then playSound("Open") end
 end
 
-function UIController.StartTimer(endsAt: number)
-	timerToken += 1
-	local thisToken = timerToken
-	local labelNames = { "MatchTimer", "TimerLabel", "CountdownLabel" }
-	local label = findNamed(gui, labelNames)
-	if label and label:IsA("GuiObject") then label.Visible = true end
-	task.spawn(function()
-		while thisToken == timerToken do
-			local remaining = math.max(0, endsAt - workspace:GetServerTimeNow())
-			setText(labelNames, tostring(math.ceil(remaining)))
-			if remaining <= 0 then break end
-			task.wait(math.min(0.1, remaining))
-		end
-	end)
+function UIController.OnRoundStart(_payload: any?)
+	UIController.StopTimer()
+	UIController.SetState("Intro")
+end
+
+function UIController.OnRuleOptions(_payload: any?)
+	UIController.StopTimer()
+	UIController.SetState("Rule")
 end
 
 function UIController.Toast(text: string)
@@ -241,6 +304,12 @@ function UIController.SetUIAnimator(animator: any)
 	uiAnimator = animator
 end
 
+function UIController.RegisterPodiumCleanup(name: string, callback: () -> ())
+	if type(name) == "string" and name ~= "" and type(callback) == "function" then
+		podiumCleanupHandlers[name] = callback
+	end
+end
+
 function UIController.Init(screenGui: ScreenGui)
 	gui = screenGui
 	gui.Enabled = true
@@ -271,7 +340,11 @@ function UIController.OnRoundReveal(payload: {[string]: any})
 			uiAnimator.Close(skipPracticeButton)
 		end
 	end
-	if type(payload.endsAt) == "number" then UIController.StartTimer(payload.endsAt) end
+	if type(payload.endsAt) == "number" then
+		local label = findNamed(gui, { "TimerLabel", "MatchTimer", "CountdownLabel" })
+		if label and label:IsA("GuiObject") then label.Visible = true end
+		UIController.StartTimer(label, payload.endsAt, { Pulse = false })
+	end
 end
 
 function UIController.OnScoreUpdate(payload: {[string]: any})
@@ -285,11 +358,17 @@ function UIController.OnScoreUpdate(payload: {[string]: any})
 end
 
 function UIController.OnPodiumShow(payload: {[string]: any})
-	if type(payload) == "table" then UIController.SetState("Podium") end
+	if type(payload) ~= "table" then return end
+	UIController.StopTimer()
+	for _, callback in pairs(podiumCleanupHandlers) do
+		local ok, failure = pcall(callback)
+		if not ok then warn(string.format("%s: podium cleanup failed: %s", Config.Game.DisplayName, tostring(failure))) end
+	end
+	UIController.SetState("Podium")
 end
 
 function UIController.OnMatchEnded(_payload: any?)
-	timerToken += 1
+	UIController.StopTimer()
 	toastToken += 1
 	localParticipantId = nil
 	if uiAnimator and type(uiAnimator.ClearAll) == "function" then uiAnimator.ClearAll() end
