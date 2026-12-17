@@ -29,6 +29,8 @@ Config.Timing = {
 	PracticePickBonus = 10,
 	ArenaRetryInterval = 2,
 	ArenaAcquireTimeout = 20,
+	GuiCloseTime = 0.6,
+	GrowHold = 1.5,
 }
 
 Config.UI = {

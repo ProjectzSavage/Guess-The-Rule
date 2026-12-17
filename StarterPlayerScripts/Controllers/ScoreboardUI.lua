@@ -1,5 +1,3 @@
---!strict
-
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local Config = require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("Config"))
@@ -15,6 +13,7 @@ local ScoreboardUI = {}
 
 local gui: ScreenGui? = nil
 local scoreList: GuiObject? = nil
+local matchHUD: GuiObject? = nil
 local rowTemplate: GuiObject? = nil
 local localParticipantId: string? = nil
 local rowsById: {[string]: GuiObject} = {}
@@ -38,6 +37,13 @@ local function setText(root: Instance, names: {string}, text: string): Instance?
 		return object
 	end
 	return nil
+end
+
+local function clearRowAnimations(row: GuiObject)
+	UIAnimator.Clear(row)
+	for _, descendant in ipairs(row:GetDescendants()) do
+		UIAnimator.Clear(descendant)
+	end
 end
 
 local function clearRows()
@@ -128,11 +134,14 @@ function ScoreboardUI.Init(screenGui: ScreenGui)
 	end
 	clearRows()
 	scoreList = nil
+	matchHUD = nil
 	rowTemplate = nil
 	detachedLayout = nil
 	layoutParent = nil
 	gui = screenGui
-	local root = findNamed(gui, { "MatchHUD" }) or gui
+	local matchHudCandidate = findNamed(gui, { "MatchHUD" })
+	if matchHudCandidate and matchHudCandidate:IsA("GuiObject") then matchHUD = matchHudCandidate end
+	local root = matchHudCandidate or gui
 	local list = findNamed(root, { "ScoreList" })
 	local template = findNamed(gui, { "ScoreRowTemplate" })
 	if list and list:IsA("GuiObject") then scoreList = list end
@@ -163,8 +172,14 @@ function ScoreboardUI.OnScoreUpdate(payload: {[string]: any})
 	if not scoreList or not rowTemplate or type(payload) ~= "table" then return end
 	local standings = copyAndSort(payload.standings)
 	if #standings == 0 then return end
+	local animate = matchHUD ~= nil and matchHUD.Visible
 	renderToken += 1
 	local token = renderToken
+	if not animate then
+		for _, row in pairs(rowsById) do
+			if row.Parent then clearRowAnimations(row) end
+		end
+	end
 	local validIds: {[string]: boolean} = {}
 	for _, entry in ipairs(standings) do validIds[entry.id] = true end
 
@@ -172,9 +187,14 @@ function ScoreboardUI.OnScoreUpdate(payload: {[string]: any})
 		if not validIds[participantId] then
 			rowsById[participantId] = nil
 			if row.Parent then
-				UIAnimator.Close(row, false, function()
-					if row.Parent then row:Destroy() end
-				end)
+				if animate then
+					UIAnimator.Close(row, false, function()
+						if row.Parent then row:Destroy() end
+					end)
+				else
+					clearRowAnimations(row)
+					row:Destroy()
+				end
 			end
 		end
 	end
@@ -200,13 +220,13 @@ function ScoreboardUI.OnScoreUpdate(payload: {[string]: any})
 		local scoreLabel, oldScore = updateRow(row, entry, index)
 		local score = tonumber(entry.score) or 0
 		local destination = targetPosition(index, row)
-		if not isNew and oldPosition and oldPosition ~= destination then
+		if animate and not isNew and oldPosition and oldPosition ~= destination then
 			table.insert(movingRows, row)
 			positionTargets[row] = { From = oldPosition, To = destination }
 		else
 			row.Position = destination
 		end
-		if scoreLabel and score > oldScore then
+		if animate and scoreLabel and score > oldScore then
 			local animatedScoreLabel = scoreLabel
 			UIAnimator.CountUp(animatedScoreLabel, oldScore, score)
 			task.delay(Config.UI.CountUp.Time + Config.UI.Stagger.Step, function()
@@ -224,8 +244,10 @@ function ScoreboardUI.OnScoreUpdate(payload: {[string]: any})
 			Step = Config.UI.Stagger.Step,
 		})
 	end
-	for _, row in ipairs(newRows) do
-		UIAnimator.Open(row)
+	if animate then
+		for _, row in ipairs(newRows) do
+			UIAnimator.Open(row)
+		end
 	end
 end
 

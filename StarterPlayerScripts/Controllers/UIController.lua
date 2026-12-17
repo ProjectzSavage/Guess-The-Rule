@@ -1,5 +1,3 @@
---!strict
-
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local Shared = ReplicatedStorage:WaitForChild("Shared")
@@ -23,6 +21,7 @@ local stateFrames: {[string]: {string}} = {
 	Pick = { "MatchHUD", "RoundScreen" },
 	Rule = { "MatchHUD", "RulePanel" },
 	Reveal = { "MatchHUD", "RevealScreen" },
+	Grow = {},
 	Podium = { "PodiumScreen" },
 }
 
@@ -82,7 +81,7 @@ function UIController.SetState(name: string, immediate: boolean?): boolean
 	local hasClose = false
 	gui.Enabled = true
 	for _, screenName in ipairs(configuredScreenNames()) do
-		if screenName == "Toast" or screenName == "SkipPracticeButton" then
+		if (screenName == "Toast" or screenName == "SkipPracticeButton") and name ~= "Grow" then
 			continue
 		end
 		local frame = findFrame(screenName)

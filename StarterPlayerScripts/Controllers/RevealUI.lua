@@ -1,5 +1,3 @@
---!strict
-
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local Config = require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("Config"))
@@ -28,6 +26,10 @@ local legendaryLoopToken = 0
 local skipSent = false
 local localParticipantId: string? = nil
 local currentIsPractice = false
+local closeSkipButton: (() -> ())? = nil
+local growTransitionToken = 0
+local growTransitionThread: thread? = nil
+local podiumRemoteConnection: RBXScriptConnection? = nil
 
 local function findNamed(root: Instance?, names: {string}): Instance?
 	if not root then return nil end
@@ -36,6 +38,28 @@ local function findNamed(root: Instance?, names: {string}): Instance?
 		if object then return object end
 	end
 	return nil
+end
+
+local function cancelGrowTransition()
+	growTransitionToken += 1
+	local scheduled = growTransitionThread
+	growTransitionThread = nil
+	if scheduled then pcall(task.cancel, scheduled) end
+end
+
+local function scheduleGrowTransition(endsAt: number)
+	cancelGrowTransition()
+	local token = growTransitionToken
+	local delaySeconds = math.max(0, endsAt - workspace:GetServerTimeNow())
+	local scheduled = task.delay(delaySeconds, function()
+		if token ~= growTransitionToken then return end
+		growTransitionThread = nil
+		if closeSkipButton then closeSkipButton() end
+		if uiController and type(uiController.SetState) == "function" then
+			uiController.SetState("Grow")
+		end
+	end)
+	growTransitionThread = scheduled
 end
 
 local function findRevealElement(names: {string}): Instance?
@@ -361,7 +385,7 @@ local function runRevealSteps(payload: {[string]: any}, token: number)
 	end
 end
 
-local function closeSkipButton()
+closeSkipButton = function()
 	local button = findRevealElement({ "SkipPracticeButton" })
 	if button and button:IsA("GuiButton") then
 		button.Active = false
@@ -411,7 +435,17 @@ function RevealUI.SetDependencies(uiControllerModule: any, soundControllerModule
 end
 
 function RevealUI.SetRemotes(remoteMap: {[string]: RemoteEvent})
+	if podiumRemoteConnection then
+		podiumRemoteConnection:Disconnect()
+		podiumRemoteConnection = nil
+	end
 	remotes = remoteMap
+	local podiumRemote = remotes.PodiumShow
+	if podiumRemote and podiumRemote:IsA("RemoteEvent") then
+		podiumRemoteConnection = podiumRemote.OnClientEvent:Connect(function()
+			cancelGrowTransition()
+		end)
+	end
 end
 
 function RevealUI.SetUIAnimator(animator: any)
@@ -419,6 +453,7 @@ function RevealUI.SetUIAnimator(animator: any)
 end
 
 function RevealUI.Init(screenGui: ScreenGui)
+	cancelGrowTransition()
 	for _, connection in ipairs(connections) do connection:Disconnect() end
 	table.clear(connections)
 	gui = screenGui
@@ -426,9 +461,13 @@ function RevealUI.Init(screenGui: ScreenGui)
 	if template and template:IsA("GuiObject") then template.Visible = false end
 	bindSkipButton()
 	clearRevealScreen()
+	table.insert(connections, script.Destroying:Connect(function()
+		RevealUI.Destroy()
+	end))
 end
 
 function RevealUI.OnMatchStarted(payload: {[string]: any})
+	cancelGrowTransition()
 	localParticipantId = if type(payload.you) == "string" then payload.you else nil
 	animationToken += 1
 	revealToken += 1
@@ -439,6 +478,7 @@ function RevealUI.OnMatchStarted(payload: {[string]: any})
 end
 
 function RevealUI.OnRoundStart(_payload: any?)
+	cancelGrowTransition()
 	animationToken += 1
 	revealToken += 1
 	stopLegendaryLoop()
@@ -450,6 +490,13 @@ end
 
 function RevealUI.OnRoundReveal(payload: {[string]: any})
 	if type(payload) ~= "table" then return end
+	if payload.isPractice == true then
+		cancelGrowTransition()
+	elseif type(payload.endsAt) == "number" then
+		scheduleGrowTransition(payload.endsAt)
+	else
+		cancelGrowTransition()
+	end
 	animationToken += 1
 	revealToken += 1
 	local token = animationToken
@@ -498,6 +545,7 @@ function RevealUI.OnRoundReveal(payload: {[string]: any})
 end
 
 function RevealUI.OnMatchEnded(_payload: any?)
+	cancelGrowTransition()
 	animationToken += 1
 	revealToken += 1
 	legendaryLoopToken += 1
@@ -505,6 +553,21 @@ function RevealUI.OnMatchEnded(_payload: any?)
 	currentIsPractice = false
 	localParticipantId = nil
 	clearRevealScreen()
+end
+
+function RevealUI.Destroy()
+	cancelGrowTransition()
+	animationToken += 1
+	revealToken += 1
+	legendaryLoopToken += 1
+	for _, connection in ipairs(connections) do connection:Disconnect() end
+	table.clear(connections)
+	if podiumRemoteConnection then
+		podiumRemoteConnection:Disconnect()
+		podiumRemoteConnection = nil
+	end
+	clearRevealScreen()
+	gui = nil
 end
 
 return RevealUI

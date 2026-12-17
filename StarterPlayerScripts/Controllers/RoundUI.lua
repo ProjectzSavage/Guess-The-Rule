@@ -41,12 +41,22 @@ local focusHintOriginalText: string? = nil
 local focusHintTextObject: Instance? = nil
 local selectedCardNameOriginalText: string? = nil
 local selectedCardNameObject: Instance? = nil
+local roundScreen: GuiObject? = nil
+local gridPanel: GuiObject? = nil
+local gridContainer: GuiObject? = nil
+local lockInButton: GuiButton? = nil
+local lockButtonLabel: Instance? = nil
 local focusLayer: GuiObject? = nil
 local focusSlot: GuiObject? = nil
 local returnButton: GuiButton? = nil
 local focusHint: GuiObject? = nil
 local examplesPanel: GuiObject? = nil
+local greenPanel: GuiObject? = nil
+local redPanel: GuiObject? = nil
+local greenContainer: GuiObject? = nil
+local redContainer: GuiObject? = nil
 local focusModeAvailable = false
+local focusFallbackForRound = false
 local focusState = "Browsing"
 local focusBusy = false
 local focusArrivalComplete = false
@@ -57,10 +67,11 @@ local focusClone: any = nil
 local focusOriginalScale: UIScale? = nil
 local focusOriginalScaleValue = 1
 local focusConnections: {RBXScriptConnection} = {}
-local warnedFocusObjects: {[string]: boolean} = {}
+local warnedGuiObjects: {[string]: boolean} = {}
 local focusCard: ((any, {[string]: any}) -> ())? = nil
 local returnFocusedCard: (() -> ())? = nil
 local clearFocus: (() -> ())? = nil
+local failFocusToSelection: (() -> ())? = nil
 local sendLockCard: ((boolean) -> boolean)? = nil
 
 local function findNamed(root: Instance?, names: {string}): Instance?
@@ -120,13 +131,12 @@ local function restoreSelectedCardName()
 end
 
 local function lockButtonTextTarget(): Instance?
-	local button = findNamed(gui, { "LockInButton", "LockCardButton" })
-	return if button then findTextTarget(button) else nil
+	return lockButtonLabel
 end
 
 local function setLockButtonText(text: string)
 	local target = lockButtonTextTarget()
-	if target and (target:IsA("TextButton") or target:IsA("TextLabel") or target:IsA("TextBox")) then
+	if target and target.Parent and (target:IsA("TextButton") or target:IsA("TextLabel") or target:IsA("TextBox")) then
 		target.Text = text
 	end
 end
@@ -148,46 +158,102 @@ local function clearConnections(list: {RBXScriptConnection})
 	table.clear(list)
 end
 
-local function warnFocusObject(name: string)
-	if warnedFocusObjects[name] then return end
-	warnedFocusObjects[name] = true
-	warn(string.format("%s: card focus requires %s; using selection-only behavior", Config.Game.DisplayName, name))
+local function resolveChild(parent: Instance?, name: string): Instance?
+	if not parent then return nil end
+	local direct = parent:FindFirstChild(name)
+	if direct then return direct end
+	return parent:FindFirstChild(name, true)
 end
 
-local function validateFocusObjects(): boolean
-	local roundScreen = findNamed(gui, { "RoundScreen" })
-	local layer = roundScreen and roundScreen:FindFirstChild("FocusLayer", true)
-	local slot = layer and layer:FindFirstChild("FocusSlot", true)
-	local returnCandidate = layer and layer:FindFirstChild("ReturnButton", true)
-	local hint = layer and layer:FindFirstChild("FocusHint", true)
-	local examples = findNamed(gui, { "ExamplesPanel" })
-	focusLayer = if layer and layer:IsA("GuiObject") then layer else nil
+local function childNames(parent: Instance?): string
+	if not parent then return "<parent missing>" end
+	local names = {}
+	for _, child in ipairs(parent:GetChildren()) do table.insert(names, child.Name) end
+	return if #names > 0 then table.concat(names, ", ") else "<none>"
+end
+
+local function warnMissingGui(path: string, parent: Instance?)
+	if warnedGuiObjects[path] then return end
+	warnedGuiObjects[path] = true
+	local parentName = if parent then parent.Name else "parent"
+	warn(string.format("%s: %s not found. %s children: %s", Config.Game.DisplayName, path, parentName, childNames(parent)))
+end
+
+local function resolveGuiObject(parent: Instance?, name: string, path: string): GuiObject?
+	local object = resolveChild(parent, name)
+	if object and object:IsA("GuiObject") then return object end
+	warnMissingGui(path, parent or roundScreen)
+	return nil
+end
+
+local function resolveFocusReferences(root: ScreenGui)
+	local roundScreenObject = resolveGuiObject(root, "RoundScreen", "RoundScreen")
+	roundScreen = roundScreenObject
+	gridPanel = resolveGuiObject(roundScreen, "GridPanel", "RoundScreen.GridPanel")
+	gridContainer = resolveGuiObject(gridPanel, "Container", "RoundScreen.GridPanel.Container")
+	local lockCandidate = resolveChild(roundScreen, "LockInButton")
+	lockInButton = if lockCandidate and lockCandidate:IsA("GuiButton") then lockCandidate else nil
+	if not lockInButton then warnMissingGui("RoundScreen.LockInButton", roundScreen) end
+	lockButtonLabel = if lockInButton then findTextTarget(lockInButton) else nil
+	focusLayer = resolveGuiObject(roundScreen, "FocusLayer", "RoundScreen.FocusLayer")
 	if focusLayer and (focusLayer:FindFirstChildWhichIsA("UIListLayout") or focusLayer:FindFirstChildWhichIsA("UIGridLayout") or focusLayer:FindFirstChildWhichIsA("UIPageLayout")) then
-		warnFocusObject("FocusLayer with no UI layout")
+		warnMissingGui("RoundScreen.FocusLayer (must not contain a UI layout)", roundScreen)
 		focusLayer = nil
 	end
-	focusSlot = if slot and slot:IsA("GuiObject") then slot else nil
+	focusSlot = resolveGuiObject(focusLayer, "FocusSlot", "RoundScreen.FocusLayer.FocusSlot")
+	local returnCandidate = resolveChild(focusLayer, "ReturnButton")
 	returnButton = if returnCandidate and returnCandidate:IsA("GuiButton") then returnCandidate else nil
-	focusHint = if hint and hint:IsA("GuiObject") then hint else nil
-	if focusHint then
-		focusHintTextObject = findTextTarget(focusHint)
-		if not focusHintTextObject then
-			focusHint = nil
-			focusHintTextObject = nil
-		elseif focusHintOriginalText == nil then
-			focusHintOriginalText = (focusHintTextObject :: any).Text
-		end
+	if not returnButton then warnMissingGui("RoundScreen.FocusLayer.ReturnButton", focusLayer) end
+	focusHint = resolveGuiObject(focusLayer, "FocusHint", "RoundScreen.FocusLayer.FocusHint")
+	focusHintTextObject = if focusHint then findTextTarget(focusHint) else nil
+	if focusHint and not focusHintTextObject then
+		warnMissingGui("RoundScreen.FocusLayer.FocusHint text", focusHint)
+		focusHint = nil
 	end
-	examplesPanel = if examples and examples:IsA("GuiObject") then examples else nil
-	if not focusLayer then warnFocusObject("RoundScreen.FocusLayer") end
-	if not focusSlot then warnFocusObject("FocusLayer.FocusSlot") end
-	if not returnButton then warnFocusObject("FocusLayer.ReturnButton") end
-	if not focusHint then warnFocusObject("FocusLayer.FocusHint") end
-	if not examplesPanel then warnFocusObject("ExamplesPanel") end
-	local lockButton = findNamed(gui, { "LockInButton", "LockCardButton" })
-	if not lockButton or not lockButton:IsA("GuiButton") then warnFocusObject("LockInButton") end
-	focusModeAvailable = focusLayer ~= nil and focusSlot ~= nil and returnButton ~= nil and focusHint ~= nil and examplesPanel ~= nil and lockButton ~= nil and lockButton:IsA("GuiButton")
+	if focusHintTextObject and (focusHintTextObject:IsA("TextLabel") or focusHintTextObject:IsA("TextButton") or focusHintTextObject:IsA("TextBox")) then
+		focusHintOriginalText = focusHintTextObject.Text
+	end
+
+	local examplesCandidate = resolveChild(roundScreen, "ExamplesPanel")
+	examplesPanel = if examplesCandidate and examplesCandidate:IsA("GuiObject") then examplesCandidate else nil
+	if not examplesPanel then
+		if not warnedGuiObjects.ExamplesPanel then
+			warnedGuiObjects.ExamplesPanel = true
+			warn(string.format("%s: ExamplesPanel not found; examples will not be shown/dimmed", Config.Game.DisplayName))
+		end
+		greenPanel = nil
+		redPanel = nil
+		greenContainer = nil
+		redContainer = nil
+	else
+		greenPanel = resolveGuiObject(examplesPanel, "GreenPanel", "RoundScreen.ExamplesPanel.GreenPanel")
+		redPanel = resolveGuiObject(examplesPanel, "RedPanel", "RoundScreen.ExamplesPanel.RedPanel")
+		greenContainer = resolveGuiObject(greenPanel, "Container", "RoundScreen.ExamplesPanel.GreenPanel.Container")
+		redContainer = resolveGuiObject(redPanel, "Container", "RoundScreen.ExamplesPanel.RedPanel.Container")
+	end
+
+	focusModeAvailable = roundScreen ~= nil
+		and gridPanel ~= nil
+		and gridContainer ~= nil
+		and lockInButton ~= nil
+		and focusLayer ~= nil
+		and focusSlot ~= nil
+		and returnButton ~= nil
+		and focusHint ~= nil
+end
+
+local function focusReferencesAvailable(): boolean
 	return focusModeAvailable
+		and not focusFallbackForRound
+		and roundScreen ~= nil and roundScreen.Parent ~= nil
+		and gridPanel ~= nil and gridPanel.Parent ~= nil
+		and gridContainer ~= nil and gridContainer.Parent ~= nil
+		and lockInButton ~= nil and lockInButton.Parent ~= nil
+		and focusLayer ~= nil and focusLayer.Parent ~= nil
+		and focusSlot ~= nil and focusSlot.Parent ~= nil
+			and returnButton ~= nil and returnButton.Parent ~= nil
+			and focusHint ~= nil and focusHint.Parent ~= nil
+			and focusHintTextObject ~= nil and focusHintTextObject.Parent ~= nil
 end
 
 local function setFocusHint(text: string)
@@ -236,11 +302,11 @@ end
 
 local function setFocusControlsVisible(visible: boolean, animate: boolean?)
 	local objects: {Instance} = {}
-	if returnButton then table.insert(objects, returnButton) end
-	if focusHint then table.insert(objects, focusHint) end
+	if returnButton and returnButton.Parent then table.insert(objects, returnButton) end
+	if focusHint and focusHint.Parent then table.insert(objects, focusHint) end
 	if visible then
 		for _, object in ipairs(objects) do
-			UIAnimator.Clear(object)
+			if object.Parent then UIAnimator.Clear(object) end
 			if object:IsA("GuiObject") then object.Visible = true end
 			trackAnimation(object)
 		end
@@ -260,11 +326,58 @@ local function setFocusControlsVisible(visible: boolean, animate: boolean?)
 		end)
 	else
 		for _, object in ipairs(objects) do
-			UIAnimator.Clear(object)
+			if object.Parent then UIAnimator.Clear(object) end
 			if object:IsA("GuiObject") then object.Visible = false end
 		end
 	end
-	if returnButton and not visible then returnButton.Active = false end
+	if returnButton and returnButton.Parent and not visible then returnButton.Active = false end
+end
+
+failFocusToSelection = function()
+	focusFallbackForRound = true
+	focusModeAvailable = false
+	focusToken += 1
+	focusBusy = false
+	focusArrivalComplete = false
+	pendingAutoLock = false
+	clearConnections(focusConnections)
+	if focusOriginalScale and focusOriginalScale.Parent then
+		focusOriginalScale.Scale = focusOriginalScaleValue
+	end
+	focusOriginalScale = nil
+	if focusClone then
+		local cloneGui = cardGui(focusClone)
+		if cloneGui and cloneGui.Parent then UIAnimator.Clear(cloneGui) end
+		if type(focusClone.Destroy) == "function" then focusClone:Destroy() end
+		focusClone = nil
+	end
+	UIAnimator.ScaleIn(gridInstances(nil), {
+		Step = Config.UI.Focus.GridStep,
+		Time = Config.UI.Focus.ReturnTime,
+	})
+	if examplesPanel and examplesPanel.Parent then
+		UIAnimator.ScaleIn({ examplesPanel }, {
+			Step = 0,
+			Time = Config.UI.Focus.ReturnTime,
+			Scale = false,
+		})
+	end
+	if focusLayer and focusLayer.Parent then focusLayer.Visible = false end
+	setFocusControlsVisible(false, false)
+	local selectedView = focusedView
+	for _, view in ipairs(gridViews) do
+		local object = cardGui(view)
+		if object and object.Parent then
+			view:SetState("Normal")
+			view:SetSelected(view == selectedView)
+		end
+	end
+	focusedView = nil
+	if focusHintTextObject and focusHintTextObject.Parent and focusHintOriginalText ~= nil then
+		(focusHintTextObject :: any).Text = focusHintOriginalText
+	end
+	focusState = if locked then "Locked" elseif lockPending then "Locking" else "Browsing"
+	setButtonEnabled(lockInButton, gridActive and selectedCardId ~= nil and not locked and not lockPending)
 end
 
 clearFocus = function()
@@ -295,7 +408,7 @@ clearFocus = function()
 	if returnButton and returnButton.Parent then UIAnimator.Clear(returnButton) end
 	if focusHint and focusHint.Parent then UIAnimator.Clear(focusHint) end
 	setFocusControlsVisible(false, false)
-	if focusLayer then focusLayer.Visible = false end
+	if focusLayer and focusLayer.Parent then focusLayer.Visible = false end
 	focusedView = nil
 	selectedCardId = nil
 	restoreSelectedCardName()
@@ -351,7 +464,7 @@ end
 
 local function showRoundScreen(phase: string)
 	if uiController and type(uiController.Show) == "function" then uiController.Show(phase) end
-	setVisible({ "RoundScreen" }, true)
+	if roundScreen and roundScreen.Parent then roundScreen.Visible = true end
 end
 
 local function staggerViews(views: {any}, horizontalDirection: number?)
@@ -384,16 +497,11 @@ local function setGridEnabled(enabled: boolean)
 	for _, view in ipairs(gridViews) do
 		if view.CardId then view:SetState(if enabled then "Normal" else "Dim") end
 	end
-	local button = findNamed(gui, { "LockInButton", "LockCardButton" })
-	if button and button:IsA("GuiButton") then
-		setButtonEnabled(button, enabled and selectedCardId ~= nil and not locked and not lockPending)
-	end
+	setButtonEnabled(lockInButton, enabled and selectedCardId ~= nil and not locked and not lockPending)
 end
 
-local function populateSampleCards(cardDtos: any, containerNames: {string}, state: string, direction: number)
-	if not cardView or type(cardView.Create) ~= "function" or type(cardDtos) ~= "table" then return end
-	local container = findNamed(gui, containerNames)
-	if not container then return end
+local function populateSampleCards(cardDtos: any, container: GuiObject?, state: string, direction: number)
+	if not container or not container.Parent or not cardView or type(cardView.Create) ~= "function" or type(cardDtos) ~= "table" then return end
 	local views = {}
 	for _, dto in ipairs(cardDtos) do
 		local view = cardView.Create(dto, container, { clickable = false })
@@ -407,42 +515,16 @@ local function populateSampleCards(cardDtos: any, containerNames: {string}, stat
 end
 
 local function findCardGrid(): GuiObject?
-	local candidate = findNamed(gui, {
-		"CardGrid", "CardGridFrame", "CardsGrid", "GridContainer", "GridFrame",
-		"CardContainer", "CardsContainer", "Grid",
-	})
-	if candidate and candidate:IsA("GuiObject") then return candidate end
-	local roundScreen = findNamed(gui, { "RoundScreen" })
-	if roundScreen then
-		for _, descendant in ipairs(roundScreen:GetDescendants()) do
-			if descendant:IsA("UIGridLayout") then
-				local parent = descendant.Parent
-				local insideSamplePanel = false
-				local ancestor = parent
-				while ancestor and ancestor ~= roundScreen do
-					if ancestor.Name == "GreenPanel" or ancestor.Name == "RedPanel" then
-						insideSamplePanel = true
-						break
-					end
-					ancestor = ancestor.Parent
-				end
-				if parent and parent:IsA("GuiObject") and not insideSamplePanel then return parent end
-			end
-		end
-	end
-	return nil
+	return if gridContainer and gridContainer.Parent then gridContainer else nil
 end
 
 local function populateGrid(cardDtos: any)
 	if not cardView or type(cardView.Create) ~= "function" or type(cardDtos) ~= "table" then return end
 	local grid = findCardGrid()
-	if not grid then
-		warn(string.format("%s: RoundUI could not find a card grid under RoundScreen", Config.Game.DisplayName))
-		return
-	end
+	if not grid then return end
 	local layout = grid:FindFirstChildWhichIsA("UIGridLayout")
 	if not layout then
-		warn(string.format("%s: CardGrid needs a UIGridLayout", Config.Game.DisplayName))
+		warnMissingGui("RoundScreen.GridPanel.Container.UIGridLayout", grid)
 	else
 		layout.FillDirectionMaxCells = math.ceil(math.sqrt(Config.Game.GridSize))
 	end
@@ -471,7 +553,7 @@ end
 
 sendLockCard = function(isAutomatic: boolean): boolean
 	if not selectedCardId or locked or lockPending then return false end
-	if focusModeAvailable and focusState ~= "Focused" then return false end
+	if focusReferencesAvailable() and focusState ~= "Focused" then return false end
 	local remote = remotes.LockCard
 	if not remote then
 		warn(string.format("%s: LockCard remote is unavailable", Config.Game.DisplayName))
@@ -480,7 +562,7 @@ sendLockCard = function(isAutomatic: boolean): boolean
 	lockPending = true
 	focusState = "Locking"
 	pendingAutoLock = false
-	setButtonEnabled(findNamed(gui, { "LockInButton", "LockCardButton" }) :: GuiButton?, false)
+	setButtonEnabled(lockInButton, false)
 	setLockButtonText("LOCKING…")
 	setFocusControlsVisible(false, false)
 	if isAutomatic then setText({ "PickStatusLabel" }, "Locking your selected card…", true) end
@@ -496,13 +578,13 @@ local function legacySelectCard(view: any, dto: {[string]: any})
 			item:SetState("Normal")
 		end
 		restoreSelectedCardName()
-		setButtonEnabled(findNamed(gui, { "LockInButton", "LockCardButton" }) :: GuiButton?, false)
+		setButtonEnabled(lockInButton, false)
 		return
 	end
 	selectedCardId = view.CardId
 	for _, item in ipairs(gridViews) do item:SetSelected(item.CardId == selectedCardId) end
 	setText({ "SelectedCardName", "SelectedCardLabel" }, tostring(dto.name or ""), true)
-	local lockButton = findNamed(gui, { "LockInButton", "LockCardButton" })
+	local lockButton = lockInButton
 	if lockButton and lockButton:IsA("GuiButton") then
 		setButtonEnabled(lockButton, true)
 		trackAnimation(lockButton)
@@ -521,16 +603,19 @@ local function snapFocusClone()
 end
 
 focusCard = function(view: any, dto: {[string]: any})
-	if not gridActive or locked or lockPending or focusBusy then return end
-	if not validateFocusObjects() then
+	if not gridActive or locked or lockPending or focusBusy or focusState ~= "Browsing" then return end
+	if not focusReferencesAvailable() then
+		focusFallbackForRound = true
+		focusModeAvailable = false
 		legacySelectCard(view, dto)
 		return
 	end
-	if focusState ~= "Browsing" then return end
 	local original = cardGui(view)
 	local layer = focusLayer
 	local slot = focusSlot
 	if not original or not original.Parent or not layer or not slot or not cardView then
+		focusFallbackForRound = true
+		focusModeAvailable = false
 		legacySelectCard(view, dto)
 		return
 	end
@@ -540,8 +625,9 @@ focusCard = function(view: any, dto: {[string]: any})
 	layer.Visible = true
 	local clone = cardView.Create(dto, layer, { clickable = false, Large = true })
 	if not clone then
-		layer.Visible = false
+		if layer.Parent then layer.Visible = false end
 		focusModeAvailable = false
+		focusFallbackForRound = true
 		legacySelectCard(view, dto)
 		return
 	end
@@ -558,6 +644,7 @@ focusCard = function(view: any, dto: {[string]: any})
 	if not cloneGui then
 		clearFocus()
 		focusModeAvailable = false
+		focusFallbackForRound = true
 		legacySelectCard(view, dto)
 		return
 	end
@@ -581,7 +668,7 @@ focusCard = function(view: any, dto: {[string]: any})
 		Step = Config.UI.Focus.GridStep,
 		Time = Config.UI.Focus.GridHideTime,
 	})
-	if examplesPanel then
+	if examplesPanel and examplesPanel.Parent then
 		trackAnimation(examplesPanel)
 		UIAnimator.ScaleOut({ examplesPanel }, {
 			Step = 0,
@@ -593,7 +680,7 @@ focusCard = function(view: any, dto: {[string]: any})
 	setText({ "SelectedCardName", "SelectedCardLabel" }, tostring(dto.name or ""), true)
 	setFocusHint("Choose another card or lock this one.")
 	setFocusControlsVisible(true)
-	local lockButton = findNamed(gui, { "LockInButton", "LockCardButton" })
+	local lockButton = lockInButton
 	if lockButton and lockButton:IsA("GuiButton") then
 		setButtonEnabled(lockButton, true)
 		trackAnimation(lockButton)
@@ -603,6 +690,10 @@ focusCard = function(view: any, dto: {[string]: any})
 
 	UIAnimator.FlyTo(cloneGui, destination, Config.UI.Focus.Time, function()
 		if token ~= focusToken or focusClone ~= clone then return end
+		if not focusReferencesAvailable() then
+			if failFocusToSelection then failFocusToSelection() end
+			return
+		end
 		snapFocusClone()
 		for _, property in ipairs({ "AbsolutePosition", "AbsoluteSize" }) do
 			table.insert(focusConnections, slot:GetPropertyChangedSignal(property):Connect(function()
@@ -621,15 +712,22 @@ end
 
 returnFocusedCard = function()
 	if focusState ~= "Focused" or focusBusy or not focusClone or not focusedView then return end
+	if not focusReferencesAvailable() then
+		if failFocusToSelection then failFocusToSelection() end
+		return
+	end
 	local clone = focusClone
 	local view = focusedView
 	local cloneGui = cardGui(clone)
 	local original = cardGui(view)
-	if not cloneGui or not original or not focusSlot then return end
+	if not cloneGui or not original or not focusSlot then
+		if failFocusToSelection then failFocusToSelection() end
+		return
+	end
 	focusBusy = true
 	focusToken += 1
 	local token = focusToken
-	setButtonEnabled(findNamed(gui, { "LockInButton", "LockCardButton" }) :: GuiButton?, false)
+	setButtonEnabled(lockInButton, false)
 	setFocusControlsVisible(false, true)
 	local reduced = Config.UI.Enabled ~= true or Config.UI.ReducedMotion == true
 	local function restoreGrid()
@@ -637,7 +735,7 @@ returnFocusedCard = function()
 			Step = Config.UI.Focus.GridStep,
 			Time = Config.UI.Focus.ReturnTime,
 		})
-		if examplesPanel then
+		if examplesPanel and examplesPanel.Parent then
 			UIAnimator.ScaleIn({ examplesPanel }, {
 				Step = 0,
 				Time = Config.UI.Focus.ReturnTime,
@@ -650,6 +748,10 @@ returnFocusedCard = function()
 	local target = focusRect(original, focusSlot.AnchorPoint)
 	UIAnimator.FlyTo(cloneGui, target, Config.UI.Focus.ReturnTime, function()
 		if token ~= focusToken or focusClone ~= clone then return end
+		if not focusReferencesAvailable() then
+			if failFocusToSelection then failFocusToSelection() end
+			return
+		end
 		if focusOriginalScale and focusOriginalScale.Parent then
 			focusOriginalScale.Scale = focusOriginalScaleValue
 		end
@@ -674,7 +776,7 @@ returnFocusedCard = function()
 		if focusHintTextObject and focusHintTextObject.Parent and focusHintOriginalText ~= nil then
 			(focusHintTextObject :: any).Text = focusHintOriginalText
 		end
-		setButtonEnabled(findNamed(gui, { "LockInButton", "LockCardButton" }) :: GuiButton?, false)
+		setButtonEnabled(lockInButton, false)
 	end)
 end
 
@@ -847,22 +949,20 @@ end
 
 local function onLockButtonActivated()
 	if not gridActive or locked or lockPending or not selectedCardId then return end
-	if focusModeAvailable and focusState ~= "Focused" then return end
+	if focusReferencesAvailable() and focusState ~= "Focused" then return end
 	if sendLockCard then sendLockCard(false) end
 end
 
 local function bindFocusControls()
-	validateFocusObjects()
-	if focusLayer then focusLayer.Visible = false end
-	if returnButton then
+	if focusLayer and focusLayer.Parent then focusLayer.Visible = false end
+	if returnButton and returnButton.Parent then
 		returnButton.Visible = false
 		returnButton.Active = false
 		table.insert(connections, returnButton.Activated:Connect(function()
 			if returnFocusedCard then returnFocusedCard() end
 		end))
 	end
-	local roundScreen = findNamed(gui, { "RoundScreen" })
-	if roundScreen and roundScreen:IsA("GuiObject") then
+	if roundScreen and roundScreen.Parent then
 		table.insert(connections, roundScreen:GetPropertyChangedSignal("Visible"):Connect(function()
 			if not roundScreen.Visible and focusClone and clearFocus then clearFocus() end
 		end))
@@ -872,18 +972,30 @@ local function bindFocusControls()
 			if not gui.Enabled and focusClone and clearFocus then clearFocus() end
 		end))
 	end
+	local function monitorReference(object: Instance?)
+		if not object then return end
+		table.insert(connections, object.AncestryChanged:Connect(function()
+			if focusClone and gui and not object:IsDescendantOf(gui) and failFocusToSelection then
+				failFocusToSelection()
+			end
+		end))
+	end
+	monitorReference(gridPanel)
+	monitorReference(gridContainer)
+	monitorReference(lockInButton)
+	monitorReference(focusLayer)
+	monitorReference(focusSlot)
+	monitorReference(returnButton)
+	monitorReference(focusHint)
+	monitorReference(focusHintTextObject)
 end
 
 local function bindLockButton()
-	local button = findNamed(gui, { "LockInButton", "LockCardButton" })
-	if not button or not button:IsA("GuiButton") then
-		warn(string.format("%s: LockInButton is missing", Config.Game.DisplayName))
-		return
-	end
+	local button = lockInButton
+	if not button then return end
 	setButtonEnabled(button, false)
-	local label = lockButtonTextTarget()
-	if lockButtonOriginalText == nil and label and (label:IsA("TextButton") or label:IsA("TextLabel") or label:IsA("TextBox")) then
-		lockButtonOriginalText = label.Text
+	if lockButtonOriginalText == nil and lockButtonLabel and (lockButtonLabel:IsA("TextButton") or lockButtonLabel:IsA("TextLabel") or lockButtonLabel:IsA("TextBox")) then
+		lockButtonOriginalText = lockButtonLabel.Text
 	end
 	trackAnimation(button)
 	table.insert(connections, button.Activated:Connect(onLockButtonActivated))
@@ -914,6 +1026,22 @@ function RoundUI.Init(screenGui: ScreenGui)
 	focusHintTextObject = nil
 	selectedCardNameOriginalText = nil
 	selectedCardNameObject = nil
+	roundScreen = nil
+	gridPanel = nil
+	gridContainer = nil
+	lockInButton = nil
+	lockButtonLabel = nil
+	focusLayer = nil
+	focusSlot = nil
+	returnButton = nil
+	focusHint = nil
+	examplesPanel = nil
+	greenPanel = nil
+	redPanel = nil
+	greenContainer = nil
+	redContainer = nil
+	focusFallbackForRound = false
+	resolveFocusReferences(screenGui)
 	bindFocusControls()
 	bindLockButton()
 	table.insert(connections, script.Destroying:Connect(function()
@@ -955,6 +1083,7 @@ function RoundUI.OnRoundStart(payload: {[string]: any})
 	selectedOptionId = nil
 	focusState = "Browsing"
 	focusBusy = false
+	focusFallbackForRound = false
 	pendingAutoLock = false
 	locked = false
 	lockPending = false
@@ -982,17 +1111,18 @@ function RoundUI.OnRoundStart(payload: {[string]: any})
 	end
 	setText({ "PhaseLabel" }, "GET READY", true)
 	setVisible({ "NoCardPointsNote", "NoCardNote" }, false)
-	populateSampleCards(payload.green, { "GreenPanel" }, "Valid", -1)
-	populateSampleCards(payload.red, { "RedPanel" }, "Invalid", 1)
+	populateSampleCards(payload.green, greenContainer, "Valid", -1)
+	populateSampleCards(payload.red, redContainer, "Invalid", 1)
 	populateGrid(payload.grid)
 	showRoundScreen("Intro")
 	setGridEnabled(false)
-	setButtonEnabled(findNamed(gui, { "LockInButton", "LockCardButton" }) :: GuiButton?, false)
+	setButtonEnabled(lockInButton, false)
 	runIntroAndPick(payload.introEndsAt, payload.pickEndsAt, token)
 end
 
 function RoundUI.OnCardLockAck(payload: {[string]: any})
 	if type(payload) ~= "table" or not lockPending then return end
+	if focusClone and not focusReferencesAvailable() and failFocusToSelection then failFocusToSelection() end
 	lockPending = false
 	if payload.ok == true then
 		locked = true
@@ -1015,7 +1145,7 @@ function RoundUI.OnCardLockAck(payload: {[string]: any})
 			local cloneGui = cardGui(focusClone)
 			if cloneGui then UIAnimator.Pulse(cloneGui) end
 		end
-		setButtonEnabled(findNamed(gui, { "LockInButton", "LockCardButton" }) :: GuiButton?, false)
+		setButtonEnabled(lockInButton, false)
 		setLockButtonText("LOCKED")
 		setText({ "PickStatusLabel" }, "Card locked", true)
 		if focusHint then
@@ -1025,7 +1155,7 @@ function RoundUI.OnCardLockAck(payload: {[string]: any})
 		end
 	elseif currentPickEndsAt and workspace:GetServerTimeNow() < currentPickEndsAt then
 		focusState = if focusModeAvailable and focusClone then "Focused" else "Browsing"
-		focusBusy = not focusArrivalComplete
+		focusBusy = if focusModeAvailable and focusClone then not focusArrivalComplete else false
 		if lockButtonOriginalText then setLockButtonText(lockButtonOriginalText) end
 		setText({ "PickStatusLabel" }, string.format("%s: card could not be locked; choose again", Config.Game.DisplayName), true)
 		if uiController and type(uiController.Toast) == "function" then
@@ -1035,7 +1165,7 @@ function RoundUI.OnCardLockAck(payload: {[string]: any})
 		if focusModeAvailable and focusClone then
 			setFocusHint("Choose another card or lock this one.")
 			setFocusControlsVisible(true)
-			setButtonEnabled(findNamed(gui, { "LockInButton", "LockCardButton" }) :: GuiButton?, true)
+			setButtonEnabled(lockInButton, true)
 		end
 	end
 end
@@ -1100,7 +1230,7 @@ function RoundUI.OnMatchEnded(_payload: any?)
 	gridActive = false
 	currentPickEndsAt = nil
 	setVisible({ "RoundScreen", "PracticeBanner", "RulePanel" }, false)
-	setButtonEnabled(findNamed(gui, { "LockInButton", "LockCardButton" }) :: GuiButton?, false)
+	setButtonEnabled(lockInButton, false)
 	if lockButtonOriginalText then setLockButtonText(lockButtonOriginalText) end
 	setText({ "RoundLabel", "PhaseLabel", "PickStatusLabel", "PickProgressLabel" }, "")
 	focusState = "Browsing"

@@ -1,0 +1,1 @@
+- [x] Card focus works even when ExamplesPanel is absent; required/optional references resolved once in Init; missing items warn once with the parent's child list.

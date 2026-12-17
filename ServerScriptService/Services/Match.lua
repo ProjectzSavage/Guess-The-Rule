@@ -1,8 +1,3 @@
--- SCRIPT NAME: Match
--- SCRIPT TYPE: ModuleScript
--- EXACT LOCATION: ServerScriptService.Services.Match
---!strict
-
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local Workspace = game:GetService("Workspace")
@@ -308,7 +303,7 @@ local function enterRound(self: any, roundIndex: number, isPractice: boolean): b
 	})
 
 	waitForTimestamp(self, introToken, introEndsAt)
-	if self.Aborted then
+	if self.Aborted or self.PhaseToken ~= introToken then
 		return false
 	end
 
@@ -318,7 +313,7 @@ local function enterRound(self: any, roundIndex: number, isPractice: boolean): b
 	waitForCondition(self, pickToken, pickEndsAt, function()
 		return allHumansLocked(self)
 	end)
-	if self.Aborted then
+	if self.Aborted or self.PhaseToken ~= pickToken then
 		return false
 	end
 
@@ -339,12 +334,24 @@ local function enterRound(self: any, roundIndex: number, isPractice: boolean): b
 	waitForCondition(self, ruleToken, ruleEndsAt, function()
 		return allHumanRulesResolved(self)
 	end)
-	if self.Aborted then
+	if self.Aborted or self.PhaseToken ~= ruleToken then
 		return false
 	end
 
 	setPhase(self, "Resolving")
+	local previousScores: {[any]: number} = {}
+	for _, participant in ipairs(self.Participants) do
+		previousScores[participant] = if type(participant.Score) == "number" then participant.Score else 0
+	end
 	local resolution = ScoringService.Resolve(round, self.Participants, isPractice)
+	local changedParticipants = {}
+	if not isPractice then
+		for _, participant in ipairs(self.Participants) do
+			if participant.Score ~= previousScores[participant] then
+				table.insert(changedParticipants, participant)
+			end
+		end
+	end
 	local revealEndsAt = now() + Config.Timing.RevealTime
 	local revealPhase = if isPractice then "PracticeReveal" else "Reveal"
 	local revealToken = setPhase(self, revealPhase)
@@ -357,29 +364,46 @@ local function enterRound(self: any, roundIndex: number, isPractice: boolean): b
 		endsAt = revealEndsAt,
 	})
 
-	if not isPractice then
-		for _, participant in ipairs(self.Participants) do
-			PillarService.SetScore(participant, participant.Score, true)
-		end
-	end
-	sendScoreUpdate(self)
-
 	if isPractice then
 		waitForCondition(self, revealToken, revealEndsAt, function()
 			return allHumansSkippedPractice(self)
 		end)
-		if not self.Aborted then
-			for _, player in ipairs(self.HumanPlayers) do
-				self.MarkPracticeSeen(player.UserId)
-			end
+		if self.Aborted or self.PhaseToken ~= revealToken then
+			return false
+		end
+		for _, player in ipairs(self.HumanPlayers) do
+			self.MarkPracticeSeen(player.UserId)
 		end
 	else
-		waitForCondition(self, revealToken, revealEndsAt, function()
+		waitForTimestamp(self, revealToken, revealEndsAt)
+		if self.Aborted or self.PhaseToken ~= revealToken then
 			return false
-		end)
-	end
-	if self.Aborted then
-		return false
+		end
+		if #changedParticipants > 0 then
+			local guiCloseToken = setPhase(self, "GuiClose")
+			waitForTimestamp(self, guiCloseToken, now() + Config.Timing.GuiCloseTime)
+			if self.Aborted or self.PhaseToken ~= guiCloseToken then
+				return false
+			end
+
+			local growToken = setPhase(self, "Grow")
+			sendScoreUpdate(self)
+			for _, participant in ipairs(changedParticipants) do
+				if not self.Aborted and self.PhaseToken == growToken then
+					PillarService.SetScore(participant, participant.Score, true)
+				end
+			end
+			waitForTimestamp(self, growToken, now() + Config.Pillars.GrowTime)
+			if self.Aborted or self.PhaseToken ~= growToken then
+				return false
+			end
+
+			local holdToken = setPhase(self, "Hold")
+			waitForTimestamp(self, holdToken, now() + Config.Timing.GrowHold)
+			if self.Aborted or self.PhaseToken ~= holdToken then
+				return false
+			end
+		end
 	end
 	setPhase(self, "BetweenRounds")
 	return true
