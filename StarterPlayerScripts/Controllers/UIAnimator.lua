@@ -2,10 +2,8 @@
 
 local TweenService = game:GetService("TweenService")
 local UserInputService = game:GetService("UserInputService")
-local ReplicatedStorage = game:GetService("ReplicatedStorage")
-
-local Config = require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("Config"))
-local UI_VALUES = Config.UI.Values
+local Config: any = nil
+local UI_VALUES: any = nil
 local UIAnimator: {[string]: any} = {}
 
 type RestoreValue = {
@@ -337,7 +335,10 @@ local function doneCallback(callback: (() -> ())?)
 	end
 end
 
-function UIAnimator.Init(screenGui: ScreenGui)
+function UIAnimator.Init(screenGui: ScreenGui, config: any)
+	assert(type(config) == "table" and type(config.UI) == "table", "UIAnimator.Init requires the shared Config module")
+	Config = config
+	UI_VALUES = config.UI.Values
 	if autoBindConnection then
 		autoBindConnection:Disconnect()
 		autoBindConnection = nil

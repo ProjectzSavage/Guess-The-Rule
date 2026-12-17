@@ -4,7 +4,14 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local Shared = ReplicatedStorage:WaitForChild("Shared")
 local Config = require(Shared:WaitForChild("Config"))
-local UIAnimator = require(script.Parent:WaitForChild("UIAnimator"))
+local NOOP_ANIMATION: (...any) -> any = function(...: any): any
+	return nil
+end
+local UIAnimator: any = setmetatable({}, {
+	__index = function(_self: any, _key: string): (...any) -> any
+		return NOOP_ANIMATION
+	end,
+})
 
 local PadUI = {}
 
@@ -269,6 +276,10 @@ local function bindControls()
 		end))
 		startButton:SetAttribute("RequestPending", false)
 	end
+end
+
+function PadUI.SetUIAnimator(animator: any)
+	if type(animator) == "table" then UIAnimator = animator end
 end
 
 function PadUI.SetUIController(controller: any)

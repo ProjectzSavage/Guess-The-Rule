@@ -3,7 +3,14 @@
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local Config = require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("Config"))
-local UIAnimator = require(script.Parent:WaitForChild("UIAnimator"))
+local NOOP_ANIMATION: (...any) -> any = function(...: any): any
+	return nil
+end
+local UIAnimator: any = setmetatable({}, {
+	__index = function(_self: any, _key: string): (...any) -> any
+		return NOOP_ANIMATION
+	end,
+})
 local RoundUI = {}
 
 local gui: ScreenGui? = nil
@@ -331,24 +338,10 @@ local function runIntroAndPick(introEndsAt: number, pickEndsAt: number, token: n
 	end)
 end
 
-local function onLockButtonActivated()
-	if not gridActive or locked or lockPending or not selectedCardId then return end
-	sendLockCard(false)
-end
-
 local function optionButtonFor(template: GuiObject): GuiButton?
 	if template:IsA("GuiButton") then return template end
 	local candidate = template:FindFirstChildWhichIsA("GuiButton", true)
 	return if candidate and candidate:IsA("GuiButton") then candidate else nil
-end
-
-local function optionButtons(): {GuiButton}
-	local result = {}
-	for _, clone in ipairs(optionClones) do
-		local button = optionButtonFor(clone)
-		if button then table.insert(result, button) end
-	end
-	return result
 end
 
 local function optionButtons(): {GuiButton}
@@ -482,6 +475,10 @@ end
 
 function RoundUI.SetRemotes(remoteMap: {[string]: RemoteEvent})
 	remotes = remoteMap
+end
+
+function RoundUI.SetUIAnimator(animator: any)
+	if type(animator) == "table" then UIAnimator = animator end
 end
 
 function RoundUI.Init(screenGui: ScreenGui)

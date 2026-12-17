@@ -45,7 +45,7 @@ local PodiumUI = loadController("PodiumUI")
 
 local animatorReady = false
 if UIAnimator then
-	local ok, failure = pcall(UIAnimator.Init, gui)
+	local ok, failure = pcall(UIAnimator.Init, gui, Config)
 	if ok then
 		animatorReady = true
 	else
@@ -100,6 +100,13 @@ local controllers = {
 	ScoreboardUI = ScoreboardUI,
 	PodiumUI = PodiumUI,
 }
+for _, name in ipairs({ "PadUI", "RoundUI", "RevealUI", "ScoreboardUI", "PodiumUI" }) do
+	local controller = controllers[name]
+	if controller and UIAnimator and type(controller.SetUIAnimator) == "function" then
+		controller.SetUIAnimator(UIAnimator)
+	end
+end
+
 local initOrder = {
 	"CardView",
 	"CameraController",

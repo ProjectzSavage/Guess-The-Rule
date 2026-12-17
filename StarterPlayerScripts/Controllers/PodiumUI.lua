@@ -3,7 +3,14 @@
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local Config = require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("Config"))
-local UIAnimator = require(script.Parent:WaitForChild("UIAnimator"))
+local NOOP_ANIMATION: (...any) -> any = function(...: any): any
+	return nil
+end
+local UIAnimator: any = setmetatable({}, {
+	__index = function(_self: any, _key: string): (...any) -> any
+		return NOOP_ANIMATION
+	end,
+})
 local PodiumUI = {}
 
 local gui: ScreenGui? = nil
@@ -380,6 +387,10 @@ end
 
 function PodiumUI.SetRemotes(remoteMap: {[string]: RemoteEvent})
 	remotes = remoteMap
+end
+
+function PodiumUI.SetUIAnimator(animator: any)
+	if type(animator) == "table" then UIAnimator = animator end
 end
 
 function PodiumUI.Init(screenGui: ScreenGui)

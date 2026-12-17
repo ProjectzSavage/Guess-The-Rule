@@ -3,7 +3,14 @@
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local Config = require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("Config"))
-local UIAnimator = require(script.Parent:WaitForChild("UIAnimator"))
+local NOOP_ANIMATION: (...any) -> any = function(...: any): any
+	return nil
+end
+local UIAnimator: any = setmetatable({}, {
+	__index = function(_self: any, _key: string): (...any) -> any
+		return NOOP_ANIMATION
+	end,
+})
 local ScoreboardUI = {}
 
 local gui: ScreenGui? = nil
@@ -108,6 +115,10 @@ local function updateRow(row: GuiObject, entry: {[string]: any}, rank: number): 
 	row:SetAttribute("ScoreValue", score)
 	applyLocalHighlight(row, entry.id == localParticipantId)
 	return scoreLabel, oldScore
+end
+
+function ScoreboardUI.SetUIAnimator(animator: any)
+	if type(animator) == "table" then UIAnimator = animator end
 end
 
 function ScoreboardUI.Init(screenGui: ScreenGui)
