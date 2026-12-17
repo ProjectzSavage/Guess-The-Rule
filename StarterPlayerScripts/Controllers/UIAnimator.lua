@@ -1,5 +1,3 @@
---!strict
-
 local TweenService = game:GetService("TweenService")
 local UserInputService = game:GetService("UserInputService")
 local Config: any = nil
@@ -53,6 +51,7 @@ local soundController: any = nil
 local objectStates: {[Instance]: ObjectState} = setmetatable({}, { __mode = "k" })
 local screenStates: {[GuiObject]: ScreenState} = setmetatable({}, { __mode = "k" })
 local buttonBindings: {[GuiButton]: ButtonBinding} = setmetatable({}, { __mode = "k" })
+local scaleSnapshots: {[GuiObject]: any} = setmetatable({}, { __mode = "k" })
 local autoBindConnection: RBXScriptConnection? = nil
 local autoBindRootDestroying: RBXScriptConnection? = nil
 local mouseAvailable = false
@@ -235,6 +234,21 @@ local function fadeTweens(owner: Instance, values: {RestoreValue}, alpha: number
 			grouped[value.Object] = goals
 		end
 		goals[value.Property] = alpha == UI_VALUES.One and UI_VALUES.One or value.Value
+	end
+	for object, goals in pairs(grouped) do
+		tweenObject(owner, object, info, goals)
+	end
+end
+
+local function fadeToTransparency(owner: Instance, values: {RestoreValue}, transparency: number, info: TweenInfo)
+	local grouped: {[Instance]: {[string]: any}} = {}
+	for _, value in ipairs(values) do
+		local goals = grouped[value.Object]
+		if not goals then
+			goals = {}
+			grouped[value.Object] = goals
+		end
+		goals[value.Property] = transparency
 	end
 	for object, goals in pairs(grouped) do
 		tweenObject(owner, object, info, goals)
@@ -750,6 +764,183 @@ function UIAnimator.PopIn(object: Instance, delaySeconds: number?)
 	end)
 end
 
+local function scaleSnapshotFor(object: GuiObject): any
+	local existing = scaleSnapshots[object]
+	if existing then return existing end
+	local scale = getOrCreateScale(object, "FocusScale")
+	local fadeValues = captureFadeValues(object)
+	local buttonValues = {}
+	local buttons: {Instance} = { object }
+	for _, descendant in ipairs(object:GetDescendants()) do table.insert(buttons, descendant) end
+	for _, candidate in ipairs(buttons) do
+		if candidate:IsA("GuiButton") then
+			table.insert(buttonValues, {
+				Button = candidate,
+				Active = candidate.Active,
+				AutoButtonColor = candidate.AutoButtonColor,
+			})
+			rememberValue(object, candidate, "Active")
+			rememberValue(object, candidate, "AutoButtonColor")
+		end
+	end
+	rememberValue(object, scale, "Scale")
+	rememberFadeValues(object, fadeValues)
+	local snapshot = {
+		Scale = scale,
+		BaseScale = scale.Scale,
+		FadeValues = fadeValues,
+		Buttons = buttonValues,
+	}
+	scaleSnapshots[object] = snapshot
+	return snapshot
+end
+
+local function setScaleButtons(snapshot: any, enabled: boolean)
+	for _, entry in ipairs(snapshot.Buttons) do
+		local button = entry.Button
+		if button.Parent then
+			button.Active = if enabled then entry.Active else false
+			button.AutoButtonColor = if enabled then entry.AutoButtonColor else false
+		end
+	end
+end
+
+local function animateScaleBatch(objects: {Instance}, opts: {[string]: any}?, isOut: boolean, onDone: (() -> ())?)
+	local reduced = reducedMotion()
+	local instant = Config.UI.Enabled ~= true
+	local cfg = Config.UI.Focus
+	local duration = if opts and type(opts.Time) == "number" then opts.Time else cfg.GridHideTime
+	if reduced then duration = Config.UI.ReducedMotionTime end
+	local step = if reduced then 0 elseif opts and type(opts.Step) == "number" then opts.Step else cfg.GridStep
+	local maximum = if opts and type(opts.Max) == "number" then opts.Max else Config.UI.Stagger.Max
+	local shouldScale = not reduced and (not opts or opts.Scale ~= false)
+	local targetTransparency = if opts and type(opts.Transparency) == "number" then opts.Transparency else UI_VALUES.One
+	local validObjects: {GuiObject} = {}
+	for _, candidate in ipairs(objects) do
+		if candidate:IsA("GuiObject") and candidate.Parent then
+			table.insert(validObjects, candidate)
+		end
+	end
+	if #validObjects == 0 then
+		if onDone then onDone() end
+		return
+	end
+	local completed = 0
+	local function finishOne()
+		completed += 1
+		if completed == #validObjects and onDone then onDone() end
+	end
+	for index, object in ipairs(validObjects) do
+		local snapshot = scaleSnapshotFor(object)
+		local state = getObjectState(object)
+		cancelTweens(object)
+		local token = state.Token
+		local delaySeconds = math.min((index - 1) * step, maximum)
+		local function begin()
+			if state.Token ~= token or not object.Parent then return end
+			if instant or duration <= 0 then
+				if isOut then
+					if shouldScale then snapshot.Scale.Scale = 0 end
+					for _, value in ipairs(snapshot.FadeValues) do setProperty(value.Object, value.Property, targetTransparency) end
+					setScaleButtons(snapshot, false)
+				else
+				snapshot.Scale.Scale = snapshot.BaseScale
+				restoreFade(snapshot.FadeValues)
+				setScaleButtons(snapshot, true)
+				scaleSnapshots[object] = nil
+			end
+				finishOne()
+				return
+			end
+			local info = tweenInfo(duration, Config.UI.CardTween.Style, Config.UI.CardTween.Direction)
+			if isOut then
+				if shouldScale then tweenObject(object, snapshot.Scale, info, { Scale = 0 }) end
+				fadeToTransparency(object, snapshot.FadeValues, targetTransparency, info)
+				setScaleButtons(snapshot, false)
+			else
+				if shouldScale then
+					tweenObject(object, snapshot.Scale, info, { Scale = snapshot.BaseScale })
+				else
+					snapshot.Scale.Scale = snapshot.BaseScale
+				end
+				fadeTweens(object, snapshot.FadeValues, UI_VALUES.Zero, info)
+			end
+			task.delay(duration, function()
+				if state.Token ~= token or not object.Parent then return end
+				if not isOut then
+					setScaleButtons(snapshot, true)
+					scaleSnapshots[object] = nil
+				end
+				finishOne()
+			end)
+		end
+		if delaySeconds == 0 then
+			begin()
+		else
+			task.delay(delaySeconds, begin)
+		end
+	end
+end
+
+function UIAnimator.FlyTo(object: Instance, target: {[string]: any}, duration: number?, onDone: (() -> ())?)
+	if not object or not object:IsA("GuiObject") or not object.Parent or type(target) ~= "table" then
+		if onDone then onDone() end
+		return
+	end
+	local goals: {[string]: any} = {}
+	if typeof(target.Position) == "UDim2" then goals.Position = target.Position end
+	if typeof(target.Size) == "UDim2" then goals.Size = target.Size end
+	if typeof(target.AnchorPoint) == "Vector2" then goals.AnchorPoint = target.AnchorPoint end
+	local state = getObjectState(object)
+	cancelTweens(object)
+	local token = state.Token
+	rememberValue(object, object, "Position")
+	rememberValue(object, object, "Size")
+	rememberValue(object, object, "AnchorPoint")
+	object.Visible = true
+	local function finish()
+		if state.Token == token and object.Parent and onDone then onDone() end
+	end
+	if Config.UI.Enabled ~= true then
+		for property, value in pairs(goals) do setProperty(object, property, value) end
+		if onDone then onDone() end
+		return
+	end
+	if reducedMotion() then
+		local values = captureFadeValues(object)
+		rememberFadeValues(object, values)
+		setFade(values, UI_VALUES.One)
+		for property, value in pairs(goals) do setProperty(object, property, value) end
+		local actualDuration = Config.UI.ReducedMotionTime
+		if #values == 0 or actualDuration <= 0 then
+			restoreFade(values)
+			finish()
+			return
+		end
+		local info = tweenInfo(actualDuration, Config.UI.Reduced.Style, Config.UI.Reduced.OpenDirection)
+		fadeTweens(object, values, UI_VALUES.Zero, info)
+		task.delay(actualDuration, finish)
+		return
+	end
+	if next(goals) == nil then
+		if onDone then onDone() end
+		return
+	end
+	local info = tweenInfo(duration or Config.UI.Focus.Time, Config.UI.PopIn.Style, Config.UI.PopIn.Direction)
+	local tween = tweenObject(object, object, info, goals)
+	tween.Completed:Once(function(playbackState)
+		if playbackState == Enum.PlaybackState.Completed then finish() end
+	end)
+end
+
+function UIAnimator.ScaleOut(objects: {Instance}, opts: {[string]: any}?, onDone: (() -> ())?)
+	animateScaleBatch(objects, opts, true, onDone)
+end
+
+function UIAnimator.ScaleIn(objects: {Instance}, opts: {[string]: any}?, onDone: (() -> ())?)
+	animateScaleBatch(objects, opts, false, onDone)
+end
+
 function UIAnimator.Stagger(objects: {Instance}, opts: {[string]: any}?)
 	local cfg = Config.UI.Stagger
 	local defaultStep = if UserInputService.TouchEnabled and not UserInputService.MouseEnabled then cfg.MobileStep else cfg.Step
@@ -923,6 +1114,7 @@ function UIAnimator.Clear(object: Instance)
 		if scale and scale:IsA("UIScale") then scale.Scale = screenState.BaseScale end
 		if object:IsA("GuiObject") then object.Position = screenState.BasePosition end
 	end
+	if object:IsA("GuiObject") then scaleSnapshots[object] = nil end
 end
 
 function UIAnimator.ClearAll()

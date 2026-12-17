@@ -1,5 +1,3 @@
---!strict
-
 local Debris = game:GetService("Debris")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local SoundService = game:GetService("SoundService")
@@ -9,6 +7,7 @@ local Config = require(Shared:WaitForChild("Config"))
 local SoundController = {}
 
 local lastHoverPlayedAt = -math.huge
+local lastInteractionPlayedAt = -math.huge
 local activeHoverSound: Sound? = nil
 
 local function toSoundId(value: any): string?
@@ -20,6 +19,7 @@ end
 
 function SoundController.Init(_gui: ScreenGui)
 	lastHoverPlayedAt = -math.huge
+	lastInteractionPlayedAt = -math.huge
 	activeHoverSound = nil
 end
 
@@ -28,8 +28,12 @@ function SoundController.Play(soundName: string)
 	local sounds = Config.Sounds :: {[string]: any}
 	local soundId = toSoundId(sounds[soundName])
 	if not soundId then return end
+	local now = os.clock()
+	if soundName == "Select" or soundName == "Back" then
+		if now - lastInteractionPlayedAt < Config.UI.HoverSoundThrottle then return end
+		lastInteractionPlayedAt = now
+	end
 	if soundName == "Hover" then
-		local now = os.clock()
 		if now - lastHoverPlayedAt < Config.UI.HoverSoundThrottle then return end
 		lastHoverPlayedAt = now
 		if activeHoverSound then

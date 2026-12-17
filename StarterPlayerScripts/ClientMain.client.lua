@@ -80,7 +80,7 @@ if PadUI and UIController and type(PadUI.SetUIController) == "function" then
 	PadUI.SetUIController(UIController)
 end
 if RoundUI and UIController and type(RoundUI.SetDependencies) == "function" then
-	RoundUI.SetDependencies(CardView, UIController)
+	RoundUI.SetDependencies(CardView, UIController, SoundController)
 end
 if RevealUI and type(RevealUI.SetDependencies) == "function" then
 	RevealUI.SetDependencies(UIController, SoundController)

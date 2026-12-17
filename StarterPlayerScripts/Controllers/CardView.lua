@@ -1,5 +1,3 @@
---!strict
-
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local TweenService = game:GetService("TweenService")
 local UserInputService = game:GetService("UserInputService")
@@ -94,7 +92,9 @@ function CardView.Create(cardDTO: {[string]: any}, parent: Instance, options: {[
 	local isHovered = false
 	local isPressed = false
 	local isSelected = options and options.selected == true or false
+	local isLarge = options and options.Large == true or false
 	local currentState = "Normal"
+	card:SetAttribute("LargeCard", isLarge)
 	local clickTarget: GuiButton? = nil
 	local hoverScale = getOrCreateScale(card, "CardHoverScale")
 	local baseHoverScale = hoverScale.Scale
@@ -181,6 +181,7 @@ function CardView.Create(cardDTO: {[string]: any}, parent: Instance, options: {[
 
 	local object: {[string]: any} = {}
 	object.Instance = card
+	object.GetGui = function(_self: any): GuiObject return card end
 	object.Clicked = clickedEvent.Event
 	object.CardId = cardDTO.id
 	object.SetSelected = function(_self: any, selected: boolean)

@@ -1,5 +1,3 @@
---!strict
-
 local Config: {[string]: any} = {}
 
 Config.Game = {
@@ -49,6 +47,13 @@ Config.UI = {
 		ToScale = 0.9,
 	},
 	ReducedMotionTime = 0.12,
+	Focus = {
+		Time = 0.35,
+		GridHideTime = 0.18,
+		GridStep = 0.008,
+		ReturnTime = 0.3,
+		ExamplesDim = 1,
+	},
 	Values = {
 		Zero = 0,
 		One = 1,
@@ -307,6 +312,8 @@ Config.Sounds = {
 	Legendary = "",
 	Win = "",
 	Reveal = "",
+	Select = "",
+	Back = "",
 }
 
 Config.RemoteFolderName = "RemoteFolder"
