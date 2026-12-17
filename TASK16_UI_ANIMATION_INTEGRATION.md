@@ -1,6 +1,8 @@
-<!-- TASK 16 — complete animation integration scripts -->
+<!-- Historical Task 16 bundle. The source modules below supersede these code samples; do not paste the stale samples into Studio. -->
 
-# Task 16 — UI animation integration
+# Task 16 — UI animation integration (historical bundle)
+
+> **Superseded code samples:** use the current repository modules instead of copying scripts from this historical bundle. In particular, use `StarterPlayerScripts/Controllers/PadUI.lua` for the stable, number-only pad countdown, `StarterPlayerScripts/Controllers/UIAnimator.lua` for animations that preserve authored UI styling, and `ReplicatedStorage/Shared/Config.lua` for current configuration. The old samples below predate the fixes and can reintroduce the countdown flicker and UI recoloring.
 
 ## Delivered scripts
 

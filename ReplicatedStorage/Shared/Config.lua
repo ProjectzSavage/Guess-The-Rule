@@ -155,11 +155,6 @@ Config.UI = {
 	Countdown = {
 		UrgentUnder = 4,
 	},
-	GameplayBackdrop = {
-		Enabled = true,
-		Color = Color3.fromRGB(16, 20, 28),
-		Transparency = 0.45,
-	},
 	HoverSoundThrottle = 0.05,
 	Card = {
 		NormalColor = Color3.fromRGB(38, 48, 68),

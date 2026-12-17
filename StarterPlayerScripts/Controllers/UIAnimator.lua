@@ -167,22 +167,6 @@ local function getOrCreateScale(parent: Instance, name: string): UIScale
 	return scale
 end
 
-local function normalizeAnchor(frame: GuiObject)
-	local oldAnchor = frame.AnchorPoint
-	if oldAnchor == UI_VALUES.CenterAnchor then
-		return
-	end
-	local size = frame.Size
-	local position = frame.Position
-	frame.Position = UDim2.new(
-		position.X.Scale + size.X.Scale * (UI_VALUES.Half - oldAnchor.X),
-		position.X.Offset + size.X.Offset * (UI_VALUES.Half - oldAnchor.X),
-		position.Y.Scale + size.Y.Scale * (UI_VALUES.Half - oldAnchor.Y),
-		position.Y.Offset + size.Y.Offset * (UI_VALUES.Half - oldAnchor.Y)
-	)
-	frame.AnchorPoint = UI_VALUES.CenterAnchor
-end
-
 local function appendTransparency(values: {RestoreValue}, object: Instance, property: string)
 	local value = safeGetProperty(object, property)
 	if type(value) == "number" then
@@ -355,7 +339,6 @@ function UIAnimator.Init(screenGui: ScreenGui, config: any)
 			warnAnimator(string.format("configured UI screen %s was not found", screenName))
 			continue
 		end
-		normalizeAnchor(frame)
 		local scale = getOrCreateScale(frame, "AnimScale")
 		local screenState = screenStateFor(frame)
 		screenState.BasePosition = frame.Position

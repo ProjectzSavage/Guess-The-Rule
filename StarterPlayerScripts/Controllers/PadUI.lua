@@ -26,6 +26,10 @@ local startPending = false
 local matchActive = false
 local countdownToken = 0
 local startPulseToken = 0
+local activeCountdownEndsAt: number? = nil
+local countdownTextTarget: Instance? = nil
+local countdownBaseText: string? = nil
+local countdownUsesStatusSuffix = false
 
 local function findNamed(names: {string}): Instance?
 	if not gui then return nil end
@@ -36,14 +40,52 @@ local function findNamed(names: {string}): Instance?
 	return nil
 end
 
+local function findPadNamed(names: {string}): Instance?
+	local padRoot = findNamed({ "PadHUD", "Pad", "PadScreen" })
+	if padRoot then
+		for _, name in ipairs(names) do
+			local object = padRoot:FindFirstChild(name, true)
+			if object then return object end
+		end
+	end
+	for _, name in ipairs(names) do
+		if name == "PadStatusLabel" or name == "PadStatusText" or name == "PadCountdownLabel" then
+			local object = findNamed({ name })
+			if object then return object end
+		end
+	end
+	return nil
+end
+
+local function isTextObject(object: Instance?): boolean
+	return object ~= nil and (object:IsA("TextLabel") or object:IsA("TextButton") or object:IsA("TextBox"))
+end
+
 local function setText(names: {string}, text: string, animate: boolean?)
 	local object = findNamed(names)
-	if not object or not (object:IsA("TextLabel") or object:IsA("TextButton") or object:IsA("TextBox")) then return end
-	if animate and object.Text ~= text then
+	if not isTextObject(object) then return end
+	local textObject = object :: any
+	if textObject.Text == text then return end
+	if animate then
 		UIAnimator.FadeText(object, text)
 	else
-		object.Text = text
+		textObject.Text = text
 	end
+end
+
+local function writeCountdownText(object: Instance?, text: string)
+	if not isTextObject(object) then return end
+	local textObject = object :: any
+	if textObject.Text ~= text then textObject.Text = text end
+end
+
+local function countdownTextFor(baseText: string, seconds: number): string
+	local prefix, _oldNumber, suffix = baseText:match("^(.-)(%d+)(%D*)$")
+	if prefix then
+		return prefix .. tostring(seconds) .. suffix
+	end
+	local separator = if baseText == "" or string.sub(baseText, -1) == " " then "" else " "
+	return baseText .. separator .. tostring(seconds)
 end
 
 local function setVisible(names: {string}, visible: boolean)
@@ -161,16 +203,27 @@ end
 
 local function stopCountdown()
 	countdownToken += 1
-	local statusLabel = findNamed({ "PadStatusLabel", "PadStatusText", "StatusLabel" })
-	local numberLabel = findNamed({ "CountdownLabel", "PadCountdownLabel" })
-	if statusLabel and statusLabel.Parent then UIAnimator.Clear(statusLabel) end
-	if numberLabel and numberLabel.Parent then UIAnimator.Clear(numberLabel) end
+	if countdownTextTarget and countdownBaseText then
+		writeCountdownText(countdownTextTarget, countdownBaseText)
+	end
+	activeCountdownEndsAt = nil
+	countdownTextTarget = nil
+	countdownBaseText = nil
+	countdownUsesStatusSuffix = false
 end
 
 local function startCountdown(endsAt: number)
+	if activeCountdownEndsAt == endsAt then return end
 	stopCountdown()
+	activeCountdownEndsAt = endsAt
 	local token = countdownToken
-	local label = findNamed({ "PadStatusLabel", "PadStatusText", "StatusLabel" })
+	local numberLabel = findPadNamed({ "PadCountdownLabel" })
+	local statusLabel = findPadNamed({ "PadStatusLabel", "PadStatusText", "StatusLabel" })
+	local useNumberLabel = isTextObject(numberLabel)
+	countdownTextTarget = if useNumberLabel then numberLabel else statusLabel
+	countdownBaseText = if countdownTextTarget and isTextObject(countdownTextTarget) then (countdownTextTarget :: any).Text else ""
+	countdownUsesStatusSuffix = not useNumberLabel
+
 	task.spawn(function()
 		local lastSecond: number? = nil
 		while token == countdownToken and not matchActive do
@@ -178,16 +231,9 @@ local function startCountdown(endsAt: number)
 			local second = math.ceil(remaining)
 			if second ~= lastSecond then
 				lastSecond = second
-				setText({ "PadStatusLabel", "PadStatusText", "StatusLabel" }, string.format("Starting in %ds", second), true)
-				local numberLabel = findNamed({ "CountdownLabel", "PadCountdownLabel" })
-				if numberLabel and (numberLabel:IsA("TextLabel") or numberLabel:IsA("TextButton")) then
-					numberLabel.Text = tostring(second)
-					UIAnimator.Pulse(numberLabel)
-				elseif label then
-					task.delay(Config.UI.FadeText.Time + Config.UI.Stagger.Step, function()
-						if token == countdownToken and label.Parent then UIAnimator.Pulse(label) end
-					end)
-				end
+				local baseText = countdownBaseText or ""
+				local updatedText = if countdownUsesStatusSuffix then countdownTextFor(baseText, second) else tostring(second)
+				writeCountdownText(countdownTextTarget, updatedText)
 			end
 			if remaining <= 0 then break end
 			task.wait(math.min(Config.UI.Stagger.MobileStep, remaining))
@@ -269,12 +315,13 @@ end
 
 function PadUI.OnPadStatus(payload: {[string]: any})
 	if type(payload) ~= "table" then return end
-	stopCountdown()
 	if matchActive then
+		stopCountdown()
 		hidePadViews()
 		return
 	end
 	if payload.state == "Hidden" then
+		stopCountdown()
 		hidePadViews()
 		showScreen("Lobby")
 		return
@@ -283,6 +330,7 @@ function PadUI.OnPadStatus(payload: {[string]: any})
 	local botSetupView = findNamed({ "BotSetup", "BotSetupScreen" })
 	local botSetupVisible = botSetupView ~= nil and botSetupView:IsA("GuiObject") and botSetupView.Visible
 	if payload.state == "Waiting" and tonumber(payload.count) == 1 and tonumber(payload.max) == 1 and botSetupVisible then
+		if activeCountdownEndsAt ~= nil then stopCountdown() end
 		return
 	end
 
@@ -296,8 +344,8 @@ function PadUI.OnPadStatus(payload: {[string]: any})
 	setText({ "PadCountLabel", "PadCount", "CountLabel" }, string.format("%d/%d players", tonumber(payload.count) or 0, tonumber(payload.max) or 0))
 	if payload.state == "Countdown" and type(payload.endsAt) == "number" then
 		startCountdown(payload.endsAt)
-	else
-		setText({ "PadStatusLabel", "PadStatusText", "StatusLabel" }, "Waiting", true)
+	elseif activeCountdownEndsAt ~= nil then
+		stopCountdown()
 	end
 end
 
