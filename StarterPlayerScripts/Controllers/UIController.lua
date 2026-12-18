@@ -426,13 +426,12 @@ function UIController.Toast(text: string)
 	if textObject and (textObject:IsA("TextLabel") or textObject:IsA("TextButton") or textObject:IsA("TextBox")) then
 		textObject.Text = text
 	end
-	local wasVisible = frame.Visible
 	if uiAnimator and type(uiAnimator.Open) == "function" then
 		uiAnimator.Open(frame)
 	else
 		frame.Visible = true
 	end
-	if not wasVisible then playSound("Open") end
+	playSound("Notify")
 	task.delay(Config.UI.Toast.Duration, function()
 		if thisToken ~= toastToken or not frame.Parent then return end
 		if uiAnimator and type(uiAnimator.Close) == "function" then
@@ -440,7 +439,6 @@ function UIController.Toast(text: string)
 		else
 			frame.Visible = false
 		end
-		playSound("Close")
 	end)
 end
 

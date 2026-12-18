@@ -1,19 +1,22 @@
+local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local RunService = game:GetService("RunService")
 local TweenService = game:GetService("TweenService")
 local UserInputService = game:GetService("UserInputService")
 
 local Config = require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("Config"))
-local UI_VALUES = Config.UI.Values
 local CardView = {}
 
 local template: GuiObject? = nil
 local uiAnimator: any = nil
+local soundController: any = nil
 local cardConfig = Config.UI.Card
+local scaleStates: {[GuiObject]: any} = setmetatable({}, { __mode = "k" })
 
 local function cardTweenInfo(duration: number, flash: boolean?): TweenInfo
 	local config = Config.UI.CardTween
 	local actualDuration = if Config.UI.Enabled ~= true
-		then UI_VALUES.Zero
+		then 0
 		elseif Config.UI.ReducedMotion == true
 		then Config.UI.ReducedMotionTime
 		else duration
@@ -45,14 +48,38 @@ local function setText(root: Instance, names: {string}, value: string)
 	end
 end
 
-local function getOrCreateScale(parent: Instance, name: string): UIScale
-	local existing = parent:FindFirstChild(name)
-	if existing and existing:IsA("UIScale") then return existing end
-	local scale = Instance.new("UIScale")
-	scale.Name = name
-	scale.Scale = UI_VALUES.One
-	scale.Parent = parent
-	return scale
+local function safeDesignValue(object: Instance, attribute: string, fallback: any): any
+	local value = object:GetAttribute(attribute)
+	return if value ~= nil then value else fallback
+end
+
+local function cancelTween(tween: Tween?)
+	if tween then pcall(function() tween:Cancel() end) end
+end
+
+local function setBaseZIndexes(card: GuiObject, raised: boolean, baseZIndexes: {[GuiObject]: number})
+	local boost = if raised then cardConfig.HoverZIndexBoost else 0
+	for object, baseZ in pairs(baseZIndexes) do
+		if object.Parent then object.ZIndex = baseZ + boost end
+	end
+end
+
+function CardView.ApplyScale(card: GuiObject, animate: boolean?, duration: number?)
+	local state = scaleStates[card]
+	if not state or not state.Scale.Parent then return end
+	cancelTween(state.Tween)
+	state.Tween = nil
+	local factor = state.BaseScale * state.Factors.Hover * state.Factors.Press * state.Factors.Hide
+	if animate == true and Config.UI.Enabled == true then
+		local tween = TweenService:Create(state.Scale, cardTweenInfo(duration or Config.UI.CardTween.Time), { Scale = factor })
+		state.Tween = tween
+		tween.Completed:Once(function()
+			if state.Tween == tween then state.Tween = nil end
+		end)
+		tween:Play()
+	else
+		state.Scale.Scale = factor
+	end
 end
 
 function CardView.Init(gui: ScreenGui)
@@ -70,6 +97,10 @@ function CardView.SetUIAnimator(animator: any)
 	uiAnimator = animator
 end
 
+function CardView.SetSoundController(controller: any)
+	soundController = controller
+end
+
 function CardView.Create(cardDTO: {[string]: any}, parent: Instance, options: {[string]: any}?): any
 	if not template or not template.Parent then
 		warn(string.format("%s: CardView.Create cannot clone CardTemplate", Config.Game.DisplayName))
@@ -79,56 +110,71 @@ function CardView.Create(cardDTO: {[string]: any}, parent: Instance, options: {[
 
 	local card = template:Clone()
 	if uiAnimator and type(uiAnimator.SnapshotDesign) == "function" then uiAnimator.SnapshotDesign(card) end
-	card.Name = "Card_" .. cardDTO.id
-	if card:IsA("GuiButton") then card:SetAttribute("UIAnimatorNoScale", true) end
-	for _, descendant in ipairs(card:GetDescendants()) do
-		if descendant:IsA("GuiButton") then descendant:SetAttribute("UIAnimatorNoScale", true) end
+	local scaleBase = 1
+	local authoredScale = card:FindFirstChild("CardScale")
+	if not authoredScale or not authoredScale:IsA("UIScale") then
+		authoredScale = card:FindFirstChildWhichIsA("UIScale", true)
 	end
-	card.Visible = true
-	card.Parent = parent
+	if authoredScale and authoredScale:IsA("UIScale") then scaleBase = authoredScale.Scale end
+	for _, descendant in ipairs(card:GetDescendants()) do
+		if descendant:IsA("UIScale") then descendant:Destroy() end
+	end
+	local cardScale = Instance.new("UIScale")
+	cardScale.Name = "CardScale"
+	cardScale.Scale = scaleBase
+	cardScale:SetAttribute("BaseScale", scaleBase)
+	cardScale.Parent = card
+
+	card.Name = "Card_" .. cardDTO.id
 	card:SetAttribute("CardId", cardDTO.id)
+	card:SetAttribute("LargeCard", options ~= nil and options.Large == true)
+	card:SetAttribute("UIAnimatorSkipBind", true)
+	card.Visible = true
 	setText(card, { "IconLabel", "CardIcon", "Icon" }, tostring(cardDTO.icon or ""))
 	setText(card, { "NameLabel", "CardName", "NameText" }, tostring(cardDTO.name or ""))
 
 	local clickedEvent = Instance.new("BindableEvent")
 	local connections: {RBXScriptConnection} = {}
-	local activeTweens: {Tween} = {}
+	local visualTweens: {Tween} = {}
 	local destroyed = false
-	local isHovered = false
-	local isPressed = false
-	local isSelected = options and options.selected == true or false
-	local isLarge = options and options.Large == true or false
-	local currentState = "Normal"
-	card:SetAttribute("LargeCard", isLarge)
-	local clickTarget: GuiButton? = nil
+	local hovered = false
+	local pressed = false
+	local pointerInside = false
+	local mouseHoverEnabled = UserInputService.MouseEnabled and not UserInputService.TouchEnabled
+	local selected = options ~= nil and options.selected == true
+	local hoverBaseColor: Color3? = nil
 	local clickable = options == nil or options.clickable ~= false
-	local isInteractive = false
-	local hoverColorOriginal: Color3? = nil
-	local hoverStrokeOriginal: number? = nil
-	local hoverScale = getOrCreateScale(card, "HoverScale")
-	local baseHoverScale = hoverScale:GetAttribute("BaseScale") or hoverScale.Scale
-	local baseCardZ = card:GetAttribute("BaseZIndex") or card.ZIndex
-	local overlayCandidate = findDescendant(card, { "StateOverlay" })
-	local stateOverlay = if overlayCandidate and overlayCandidate:IsA("GuiObject") then overlayCandidate else nil
+	local gridGate = if options and type(options.IsGridInteractive) == "function" then options.IsGridInteractive else function() return false end
+	local currentState = "Normal"
+	local hitTarget: GuiButton? = nil
+	local stateOverlayCandidate = findDescendant(card, { "StateOverlay" })
+	local stateOverlay = if stateOverlayCandidate and stateOverlayCandidate:IsA("GuiObject") then stateOverlayCandidate else nil
 	local selectedStrokeCandidate = findDescendant(card, { "SelectedStroke" })
 	local selectedStroke = if selectedStrokeCandidate and selectedStrokeCandidate:IsA("UIStroke") then selectedStrokeCandidate else nil
-	local baseStrokeThickness = if selectedStroke then selectedStroke.Thickness else cardConfig.NormalStrokeThickness
-	local baseStrokeTransparency = if selectedStroke then selectedStroke.Transparency else UI_VALUES.One
-	local baseStrokeColor = if selectedStroke then selectedStroke.Color else cardConfig.DefaultStrokeColor
-	local originalZIndexes: {[GuiObject]: number} = {}
-	for _, descendant in ipairs(card:GetDescendants()) do
-		if descendant:IsA("GuiObject") then originalZIndexes[descendant] = descendant:GetAttribute("BaseZIndex") or descendant.ZIndex end
+	local baseStrokeThickness = if selectedStroke then safeDesignValue(selectedStroke, "BaseStrokeThickness", selectedStroke.Thickness) else cardConfig.NormalStrokeThickness
+	local baseStrokeTransparency = if selectedStroke then safeDesignValue(selectedStroke, "BaseStrokeTransparency", selectedStroke.Transparency) else 1
+	local baseStrokeColor = if selectedStroke then safeDesignValue(selectedStroke, "BaseStrokeColor", selectedStroke.Color) else cardConfig.DefaultStrokeColor
+	local baseBackground = safeDesignValue(card, "BaseBackgroundColor", card.BackgroundColor3)
+	local baseZIndexes: {[GuiObject]: number} = {}
+	local cardObjects: {Instance} = { card }
+	for _, descendant in ipairs(card:GetDescendants()) do table.insert(cardObjects, descendant) end
+	for _, object in ipairs(cardObjects) do
+		if object:IsA("GuiObject") then
+			baseZIndexes[object] = safeDesignValue(object, "BaseZIndex", object.ZIndex)
+			if object ~= card then
+				object.Active = false
+				object.Interactable = false
+			end
+			if object:IsA("GuiButton") then
+				object:SetAttribute("UIAnimatorSkipBind", true)
+				object.AutoButtonColor = false
+			end
+		end
 	end
 
 	if card:IsA("GuiButton") then
-		clickTarget = card
-	elseif clickable then
-		for _, descendant in ipairs(card:GetDescendants()) do
-			if descendant:IsA("GuiButton") then
-				descendant.Active = false
-				descendant.AutoButtonColor = false
-			end
-		end
+		hitTarget = card
+	else
 		local hitArea = Instance.new("TextButton")
 		hitArea.Name = "HitArea"
 		hitArea.Text = ""
@@ -138,169 +184,117 @@ function CardView.Create(cardDTO: {[string]: any}, parent: Instance, options: {[
 		hitArea.AnchorPoint = Vector2.zero
 		hitArea.Position = UDim2.fromScale(0, 0)
 		hitArea.Size = UDim2.fromScale(1, 1)
-		local maxCardZ = card.ZIndex
-		for _, zIndex in pairs(originalZIndexes) do maxCardZ = math.max(maxCardZ, zIndex) end
-		hitArea.ZIndex = math.min(10000, maxCardZ + 1)
+		local maxZ = card.ZIndex
+		for _, baseZ in pairs(baseZIndexes) do maxZ = math.max(maxZ, baseZ) end
+		hitArea.ZIndex = maxZ + 1
+		hitArea.Active = true
+		hitArea.Interactable = true
 		hitArea.AutoButtonColor = false
 		hitArea.Selectable = false
-		hitArea:SetAttribute("UIAnimatorNoScale", true)
-		hitArea.Parent = card
-		originalZIndexes[hitArea] = hitArea.ZIndex
+		hitArea:SetAttribute("UIAnimatorSkipBind", true)
 		if uiAnimator and type(uiAnimator.SnapshotDesign) == "function" then uiAnimator.SnapshotDesign(hitArea) end
-		clickTarget = hitArea
-	else
-		for _, descendant in ipairs(card:GetDescendants()) do
-			if descendant:IsA("GuiButton") then
-				descendant.Active = false
-				descendant.AutoButtonColor = false
-			end
-		end
+		hitArea.Parent = card
+		baseZIndexes[hitArea] = hitArea.ZIndex
+		hitTarget = hitArea
+	end
+	if hitTarget then
+		hitTarget.Active = true
+		hitTarget.Interactable = true
+		hitTarget.AutoButtonColor = false
 	end
 
-	local function addTween(object: Instance, info: TweenInfo, goals: {[string]: any}, completed: (() -> ())?)
-		local tween = TweenService:Create(object, info, goals)
-		table.insert(activeTweens, tween)
+	local scaleState = {
+		Scale = cardScale,
+		BaseScale = scaleBase,
+		Factors = { Hover = 1, Press = 1, Hide = 1 },
+		Tween = nil,
+	}
+	scaleStates[card] = scaleState
+
+	local function cancelVisualTweens()
+		local current = table.clone(visualTweens)
+		table.clear(visualTweens)
+		for _, tween in ipairs(current) do cancelTween(tween) end
+	end
+
+	local function tweenVisual(object: Instance, goals: {[string]: any}, duration: number?, onDone: (() -> ())?)
+		local tween = TweenService:Create(object, cardTweenInfo(duration or Config.UI.CardTween.Time), goals)
+		table.insert(visualTweens, tween)
 		tween.Completed:Once(function(playbackState)
-			local index = table.find(activeTweens, tween)
-			if index then table.remove(activeTweens, index) end
-			if playbackState == Enum.PlaybackState.Completed and completed then completed() end
+			local index = table.find(visualTweens, tween)
+			if index then table.remove(visualTweens, index) end
+			if playbackState == Enum.PlaybackState.Completed and onDone then onDone() end
 		end)
 		tween:Play()
 		return tween
 	end
 
-	local function cancelTweens()
-		local tweens = table.clone(activeTweens)
-		table.clear(activeTweens)
-		for _, tween in ipairs(tweens) do tween:Cancel() end
+	local function applyPointerScale(animate: boolean)
+		local state = scaleStates[card]
+		if not state then return end
+		state.Factors.Hover = if hovered then Config.UI.Hover.Scale else 1
+		state.Factors.Press = if pressed then Config.UI.Press.Scale else 1
+		CardView.ApplyScale(card, animate, if pressed then Config.UI.Press.Time else Config.UI.Hover.Time)
 	end
 
-	local function applyZIndex(raised: boolean)
-		card.ZIndex = baseCardZ + if raised then cardConfig.HoverZIndexBoost else UI_VALUES.Zero
-		for object, zIndex in pairs(originalZIndexes) do
-			if object.Parent then object.ZIndex = zIndex + if raised then cardConfig.HoverZIndexBoost else UI_VALUES.Zero end
+	local function restoreHoverVisual(animate: boolean)
+		local background = hoverBaseColor or baseBackground
+		if card.Parent then
+			if animate then tweenVisual(card, { BackgroundColor3 = background }, Config.UI.Hover.Time)
+			else card.BackgroundColor3 = background end
 		end
-	end
-
-	local restoreStroke: () -> ()
-	local function inputAllowed(): boolean
-		return clickable and isInteractive and currentState == "Normal" and card.Parent ~= nil and card.Visible
-	end
-
-	local function animateHover()
-		if Config.UI.Enabled ~= true or Config.UI.ReducedMotion == true then
-			hoverScale.Scale = baseHoverScale
-			if selectedStroke then restoreStroke() end
-			return
+		hoverBaseColor = nil
+		if selectedStroke then
+			local thickness = if selected then cardConfig.SelectedStrokeThickness else baseStrokeThickness
+			if animate then tweenVisual(selectedStroke, { Thickness = thickness }, Config.UI.Hover.Time)
+			else selectedStroke.Thickness = thickness end
 		end
-		local hoverConfig = Config.UI.Hover
-		local pressConfig = Config.UI.Press
-		local scaleTarget = if isPressed then baseHoverScale * pressConfig.Scale
-			elseif isHovered then baseHoverScale * hoverConfig.Scale
-			else baseHoverScale
-		local info = cardTweenInfo(if isPressed then pressConfig.Time else hoverConfig.Time)
-		cancelTweens()
-		addTween(hoverScale, info, { Scale = scaleTarget }, nil)
-		if isHovered or isPressed then
-			local target = if stateOverlay and stateOverlay.Visible then stateOverlay else card
-			if hoverColorOriginal == nil then hoverColorOriginal = target.BackgroundColor3 end
-			local amount = if isPressed then pressConfig.Brighten else hoverConfig.Brighten
-			addTween(target, info, { BackgroundColor3 = hoverColorOriginal:Lerp(Config.UI.Colors.Text, amount) }, nil)
-			if selectedStroke then
-				if hoverStrokeOriginal == nil then hoverStrokeOriginal = selectedStroke.Thickness end
-				local baseThickness = if isSelected then cardConfig.SelectedStrokeThickness else (hoverStrokeOriginal or baseStrokeThickness)
-				addTween(selectedStroke, info, { Thickness = baseThickness + hoverConfig.StrokeBoost }, nil)
-			end
-		else
-			if hoverColorOriginal ~= nil then
-				local target = if stateOverlay and stateOverlay.Visible then stateOverlay else card
-				addTween(target, info, { BackgroundColor3 = hoverColorOriginal }, nil)
-				hoverColorOriginal = nil
-			end
-			hoverStrokeOriginal = nil
-			restoreStroke()
+		setBaseZIndexes(card, false, baseZIndexes)
+	end
+
+	local function applyHoverVisual()
+		if hoverBaseColor == nil then hoverBaseColor = card.BackgroundColor3 end
+		local amount = if pressed then Config.UI.Press.Brighten else Config.UI.Hover.Brighten
+		local targetColor = (hoverBaseColor :: Color3):Lerp(Config.UI.Colors.Text, math.clamp(amount, 0, 1))
+		tweenVisual(card, { BackgroundColor3 = targetColor }, if pressed then Config.UI.Press.Time else Config.UI.Hover.Time)
+		if selectedStroke then
+			local baseThickness = if selected then cardConfig.SelectedStrokeThickness else baseStrokeThickness
+			tweenVisual(selectedStroke, { Thickness = baseThickness + Config.UI.Hover.StrokeBoost }, if pressed then Config.UI.Press.Time else Config.UI.Hover.Time)
 		end
-		applyZIndex(isHovered or isPressed)
+		setBaseZIndexes(card, true, baseZIndexes)
 	end
 
-	restoreStroke = function()
-		if not selectedStroke then return end
-		selectedStroke.Thickness = if isSelected then cardConfig.SelectedStrokeThickness else baseStrokeThickness
-		selectedStroke.Transparency = if isSelected then cardConfig.SelectedStrokeTransparency else baseStrokeTransparency
-		selectedStroke.Color = if isSelected then cardConfig.SelectedStrokeColor else baseStrokeColor
-	end
-
-	local function setOverlay(color: Color3, transparency: number, visible: boolean)
-		if not stateOverlay then return end
-		stateOverlay.Visible = visible
-		stateOverlay.BackgroundColor3 = color
-		stateOverlay.BackgroundTransparency = transparency
+	local function isGridInteractive(): boolean
+		return clickable and gridGate()
 	end
 
 	local object: {[string]: any} = {}
 	object.Instance = card
 	object.GetGui = function(_self: any): GuiObject return card end
+	object.ClickTarget = hitTarget
 	object.Clicked = clickedEvent.Event
 	object.CardId = cardDTO.id
-	object.SetSelected = function(_self: any, selected: boolean)
-		isSelected = selected
-		if not selectedStroke then
-			selectedStrokeCandidate = findDescendant(card, { "SelectedStroke" })
-			selectedStroke = if selectedStrokeCandidate and selectedStrokeCandidate:IsA("UIStroke") then selectedStrokeCandidate else nil
-		end
-		if selectedStroke then
-			cancelTweens()
-			hoverScale.Scale = baseHoverScale
-			if selected then
-				selectedStroke.Transparency = UI_VALUES.One
-				selectedStroke.Color = cardConfig.SelectedStrokeColor
-				addTween(selectedStroke, cardTweenInfo(Config.UI.CardTween.Time), {
-					Transparency = cardConfig.SelectedStrokeTransparency,
-					Thickness = cardConfig.SelectedStrokeThickness,
-				}, function()
-					if uiAnimator and type(uiAnimator.Pulse) == "function" then uiAnimator.Pulse(card) end
-				end)
-			else
-				addTween(selectedStroke, cardTweenInfo(Config.UI.CardTween.Time), {
-					Transparency = baseStrokeTransparency,
-					Thickness = baseStrokeThickness,
-					Color = baseStrokeColor,
-				}, nil)
-			end
-		end
+	object.ApplyScale = function(_self: any, animate: boolean?, duration: number?) CardView.ApplyScale(card, animate, duration) end
+	object.SetScaleFactor = function(_self: any, factorName: string, value: number, animate: boolean?, duration: number?)
+		local current = scaleStates[card]
+		if not current or current.Factors[factorName] == nil then return end
+		current.Factors[factorName] = math.max(0, value)
+		CardView.ApplyScale(card, animate, duration)
 	end
-	object.SetInteractive = function(_self: any, enabled: boolean)
-		isInteractive = clickable and enabled == true
-		if not isInteractive then
-			isHovered = false
-			isPressed = false
-			cancelTweens()
-			hoverScale.Scale = baseHoverScale
-			if hoverColorOriginal ~= nil then
-				local target = if stateOverlay and stateOverlay.Visible then stateOverlay else card
-				target.BackgroundColor3 = hoverColorOriginal
-				hoverColorOriginal = nil
-			end
-			hoverStrokeOriginal = nil
-			restoreStroke()
-			applyZIndex(false)
-			if clickTarget and uiAnimator and type(uiAnimator.Cancel) == "function" then uiAnimator.Cancel(clickTarget) end
-			local buttonScale = if clickTarget then clickTarget:FindFirstChild("ButtonScale") else nil
-			if buttonScale and buttonScale:IsA("UIScale") then buttonScale.Scale = buttonScale:GetAttribute("BaseScale") or 1 end
-		end
-		if clickTarget then
-			clickTarget.Active = isInteractive and currentState == "Normal"
-			clickTarget.AutoButtonColor = isInteractive and currentState == "Normal"
-		end
+	object.ClearHoverPress = function(_self: any)
+		local hadPointerVisual = hovered or pressed or hoverBaseColor ~= nil
+		hovered = false
+		pressed = false
+		applyPointerScale(false)
+		if hadPointerVisual then restoreHoverVisual(false) end
+		if not hadPointerVisual then setBaseZIndexes(card, false, baseZIndexes) end
 	end
-	object.SetState = function(_self: any, state: string)
-		cancelTweens()
-		isHovered = false
-		isPressed = false
-		hoverColorOriginal = nil
-		hoverStrokeOriginal = nil
-		hoverScale.Scale = baseHoverScale
+	object.SetState = function(_self: any, state: string, immediate: boolean?)
 		currentState = state
+		hovered = false
+		pressed = false
+		hoverBaseColor = nil
+		applyPointerScale(false)
 		local colors = {
 			Normal = cardConfig.NormalColor,
 			Valid = cardConfig.ValidColor,
@@ -309,106 +303,208 @@ function CardView.Create(cardDTO: {[string]: any}, parent: Instance, options: {[
 			Dim = cardConfig.DimColor,
 		}
 		local color = colors[state] or cardConfig.NormalColor
-		if state == "Valid" or state == "Invalid" then
-			if stateOverlay then
-				cancelTweens()
-				setOverlay(if state == "Valid" then cardConfig.ValidColor else cardConfig.InvalidColor, UI_VALUES.One, true)
-				addTween(stateOverlay, cardTweenInfo(cardConfig.FlashTime, true), {
-					BackgroundTransparency = cardConfig.StateOverlayTransparency,
-				}, function()
-					addTween(stateOverlay, cardTweenInfo(Config.UI.CardTween.Time), {
-						BackgroundTransparency = UI_VALUES.One,
-					}, function() stateOverlay.Visible = false end)
+		cancelVisualTweens()
+		if stateOverlay then
+			if state == "Dim" then
+				stateOverlay.Visible = true
+				stateOverlay.BackgroundColor3 = cardConfig.DimColor
+				stateOverlay.BackgroundTransparency = cardConfig.DimTransparency
+			elseif state == "Valid" or state == "Invalid" or state == "Locked" then
+				stateOverlay.Visible = true
+				stateOverlay.BackgroundColor3 = if state == "Valid" then cardConfig.ValidColor
+					elseif state == "Invalid" then cardConfig.InvalidColor
+					else cardConfig.LockedFlashColor
+				stateOverlay.BackgroundTransparency = 1
+				if immediate or Config.UI.Enabled ~= true then
+					stateOverlay.Visible = false
+					if state == "Locked" then card.BackgroundColor3 = cardConfig.LockedColor end
+				else
+					local flashColor = stateOverlay.BackgroundColor3
+					tweenVisual(stateOverlay, { BackgroundTransparency = cardConfig.StateOverlayTransparency }, cardConfig.FlashTime, function()
+						if currentState ~= state or not stateOverlay or not stateOverlay.Parent then return end
+						if state == "Locked" then card.BackgroundColor3 = cardConfig.LockedColor end
+					tweenVisual(stateOverlay, { BackgroundTransparency = 1 }, Config.UI.CardTween.Time, function()
+						if currentState == state and stateOverlay.Parent then stateOverlay.Visible = false end
+					end)
 				end)
+					stateOverlay.BackgroundColor3 = flashColor
+				end
 			else
-				addTween(card, cardTweenInfo(Config.UI.CardTween.Time), { BackgroundColor3 = color }, nil)
+				card.BackgroundColor3 = color
+				stateOverlay.Visible = false
+				stateOverlay.BackgroundTransparency = 1
 			end
+		elseif state == "Valid" or state == "Invalid" then
+			if immediate then card.BackgroundColor3 = color else tweenVisual(card, { BackgroundColor3 = color }) end
 		elseif state == "Locked" then
-			cancelTweens()
-			if stateOverlay then
-				setOverlay(cardConfig.LockedFlashColor, UI_VALUES.One, true)
-				addTween(stateOverlay, cardTweenInfo(cardConfig.FlashTime, true), {
-					BackgroundTransparency = cardConfig.StateOverlayTransparency,
-				}, function()
-					card.BackgroundColor3 = cardConfig.LockedColor
-					addTween(stateOverlay, cardTweenInfo(Config.UI.CardTween.Time), {
-						BackgroundTransparency = UI_VALUES.One,
-					}, function() stateOverlay.Visible = false end)
-				end)
-			else
-				addTween(card, cardTweenInfo(cardConfig.FlashTime, true), { BackgroundColor3 = cardConfig.LockedFlashColor }, function()
-					addTween(card, cardTweenInfo(Config.UI.CardTween.Time), { BackgroundColor3 = cardConfig.LockedColor }, nil)
-				end)
-			end
-		elseif state == "Dim" then
-			if stateOverlay then
-				cancelTweens()
-				setOverlay(cardConfig.DimColor, UI_VALUES.One, true)
-				addTween(stateOverlay, cardTweenInfo(Config.UI.CardTween.Time), {
-					BackgroundTransparency = cardConfig.DimTransparency,
-				}, nil)
-			else
-				addTween(card, cardTweenInfo(Config.UI.CardTween.Time), { BackgroundColor3 = cardConfig.DimColor }, nil)
-			end
+			if immediate then card.BackgroundColor3 = cardConfig.LockedColor else tweenVisual(card, { BackgroundColor3 = cardConfig.LockedFlashColor }, cardConfig.FlashTime, function()
+				if currentState == state then tweenVisual(card, { BackgroundColor3 = cardConfig.LockedColor }) end
+			end) end
 		else
-			if stateOverlay then stateOverlay.Visible = false end
-			addTween(card, cardTweenInfo(Config.UI.CardTween.Time), { BackgroundColor3 = color }, nil)
+			if immediate then card.BackgroundColor3 = color else tweenVisual(card, { BackgroundColor3 = color }) end
 		end
-		if clickTarget then
-			local enabled = clickable and isInteractive and state == "Normal"
-			clickTarget.Active = enabled
-			clickTarget.AutoButtonColor = enabled
+		if hitTarget then
+			hitTarget.Active = true
+			hitTarget.Interactable = true
 		end
-		restoreStroke()
+		if selectedStroke then
+			selectedStroke.Thickness = if selected then cardConfig.SelectedStrokeThickness else baseStrokeThickness
+			selectedStroke.Transparency = if selected then cardConfig.SelectedStrokeTransparency else baseStrokeTransparency
+			selectedStroke.Color = if selected then cardConfig.SelectedStrokeColor else baseStrokeColor
+		end
 	end
+	object.SetSelected = function(_self: any, value: boolean, immediate: boolean?)
+		selected = value
+		if selectedStroke then
+			local goals = if selected then {
+				Thickness = cardConfig.SelectedStrokeThickness,
+				Transparency = cardConfig.SelectedStrokeTransparency,
+				Color = cardConfig.SelectedStrokeColor,
+			} else {
+				Thickness = baseStrokeThickness,
+				Transparency = baseStrokeTransparency,
+				Color = baseStrokeColor,
+			}
+			cancelVisualTweens()
+			if immediate then
+				for property, value in pairs(goals) do (selectedStroke :: any)[property] = value end
+			else
+				tweenVisual(selectedStroke, goals)
+			end
+		end
+	end
+	object.RestoreGridState = function(_self: any)
+		cancelVisualTweens()
+		local current = scaleStates[card]
+		if current then
+			current.Factors.Hover = 1
+			current.Factors.Press = 1
+			current.Factors.Hide = 1
+			CardView.ApplyScale(card, false)
+		end
+		if uiAnimator and type(uiAnimator.Cancel) == "function" then uiAnimator.Cancel(card) end
+		if uiAnimator and type(uiAnimator.RestoreDesign) == "function" then uiAnimator.RestoreDesign(card) end
+		card.Visible = true
+		setBaseZIndexes(card, false, baseZIndexes)
+		if hitTarget then
+			hitTarget.Active = true
+			hitTarget.Interactable = true
+			hitTarget.AutoButtonColor = false
+		end
+		for _, child in ipairs(card:GetDescendants()) do
+			if child:IsA("GuiObject") and child ~= hitTarget then
+				child.Active = false
+				child.Interactable = false
+			end
+		end
+		object.SetState(object, "Normal", true)
+		object.SetSelected(object, false, true)
+		if current then CardView.ApplyScale(card, false) end
+	end
+	object.IsHitTargetReady = function(_self: any): boolean
+		return hitTarget ~= nil and hitTarget.Parent ~= nil and hitTarget.Active and hitTarget.Interactable and card.Visible
+	end
+	object.IsScaleReset = function(_self: any): boolean
+		local current = scaleStates[card]
+		return current ~= nil and math.abs(current.Scale.Scale - current.BaseScale) <= 0.001
+	end
+	object.IsZIndexReset = function(_self: any): boolean
+		for guiObject, baseZ in pairs(baseZIndexes) do
+			if guiObject.Parent and guiObject.ZIndex ~= baseZ then return false end
+		end
+		return true
+	end
+	object.BaseZIndex = baseZIndexes[card]
 	object.Destroy = function()
 		if destroyed then return end
 		destroyed = true
 		for _, connection in ipairs(connections) do connection:Disconnect() end
 		table.clear(connections)
-		cancelTweens()
+		cancelVisualTweens()
+		local current = scaleStates[card]
+		if current then cancelTween(current.Tween); scaleStates[card] = nil end
 		if uiAnimator and type(uiAnimator.Clear) == "function" then uiAnimator.Clear(card) end
 		clickedEvent:Destroy()
 		card:Destroy()
 	end
 
-	if clickTarget and clickable and uiAnimator and type(uiAnimator.BindButton) == "function" then
-		uiAnimator.BindButton(clickTarget)
-	end
-	if clickTarget then
-		clickTarget.Active = false
-		clickTarget.AutoButtonColor = false
-	end
-	if clickTarget and clickable then
-		table.insert(connections, clickTarget.Activated:Connect(function()
-			if not destroyed and inputAllowed() then clickedEvent:Fire(cardDTO.id) end
-		end))
-		if UserInputService.MouseEnabled and not UserInputService.TouchEnabled then
-			table.insert(connections, clickTarget.MouseEnter:Connect(function()
-				if not inputAllowed() then return end
-				isHovered = true
-				animateHover()
-			end))
-			table.insert(connections, clickTarget.MouseLeave:Connect(function()
-				isHovered = false
-				isPressed = false
-				animateHover()
+	if hitTarget and clickable then
+		if mouseHoverEnabled then
+			table.insert(connections, RunService.Heartbeat:Connect(function()
+				if destroyed or not pointerInside then return end
+				if not isGridInteractive() then
+					if hovered or pressed then
+						hovered = false
+						pressed = false
+						applyPointerScale(false)
+						restoreHoverVisual(false)
+					end
+				elseif not hovered then
+					hovered = true
+					applyPointerScale(true)
+					applyHoverVisual()
+					if soundController and type(soundController.PlayHover) == "function" then soundController.PlayHover(hitTarget) end
+				end
 			end))
 		end
-		table.insert(connections, clickTarget.MouseButton1Down:Connect(function()
-			if not inputAllowed() then return end
-			isPressed = true
-			animateHover()
+		table.insert(connections, hitTarget.Activated:Connect(function(inputObject: InputObject?)
+			if Config.Debug.CardFocus == true then print(string.format("%s: Card Activated id=%s", Config.Game.DisplayName, cardDTO.id)) end
+			if Config.Debug.GuiHit == true then
+				local point = if inputObject and typeof(inputObject.Position) == "Vector3"
+					then Vector2.new(inputObject.Position.X, inputObject.Position.Y)
+					else UserInputService:GetMouseLocation()
+					local playerGui = Players.LocalPlayer:FindFirstChildOfClass("PlayerGui")
+				if playerGui then
+					local stack = playerGui:GetGuiObjectsAtPosition(math.floor(point.X), math.floor(point.Y))
+					print(string.format("%s: GuiHit at %.0f,%.0f (%d objects)", Config.Game.DisplayName, point.X, point.Y, #stack))
+					for index = 1, math.min(5, #stack) do
+						local target = stack[index]
+						print(string.format("  %d %s Active=%s Visible=%s ZIndex=%d", index, target:GetFullName(), tostring(target.Active), tostring(target.Visible), target.ZIndex))
+					end
+				end
+			end
+			if isGridInteractive() then
+				clickedEvent:Fire(card:GetAttribute("CardId"))
+			end
 		end))
-		table.insert(connections, clickTarget.MouseButton1Up:Connect(function()
-			isPressed = false
-			animateHover()
+		if mouseHoverEnabled then
+			table.insert(connections, hitTarget.MouseEnter:Connect(function()
+				if Config.Debug.CardFocus == true then print(string.format("%s: Card MouseEnter id=%s", Config.Game.DisplayName, cardDTO.id)) end
+				pointerInside = true
+				if not isGridInteractive() then return end
+				hovered = true
+				applyPointerScale(true)
+				applyHoverVisual()
+				if soundController and type(soundController.PlayHover) == "function" then soundController.PlayHover(hitTarget) end
+			end))
+			table.insert(connections, hitTarget.MouseLeave:Connect(function()
+				if Config.Debug.CardFocus == true then print(string.format("%s: Card MouseLeave id=%s", Config.Game.DisplayName, cardDTO.id)) end
+				pointerInside = false
+				local hadPointerVisual = hovered or pressed or hoverBaseColor ~= nil
+				hovered = false
+				pressed = false
+				applyPointerScale(true)
+				if hadPointerVisual then restoreHoverVisual(true) end
+			end))
+		end
+		table.insert(connections, hitTarget.MouseButton1Down:Connect(function()
+			if not isGridInteractive() then return end
+			pressed = true
+			applyPointerScale(true)
+			applyHoverVisual()
+		end))
+		table.insert(connections, hitTarget.MouseButton1Up:Connect(function()
+			pressed = false
+			applyPointerScale(true)
+			if hovered and isGridInteractive() then applyHoverVisual() else restoreHoverVisual(true) end
 		end))
 	end
 	table.insert(connections, card.Destroying:Connect(function()
-		if uiAnimator and type(uiAnimator.Clear) == "function" then uiAnimator.Clear(card) end
+		local current = scaleStates[card]
+		if current then cancelTween(current.Tween); scaleStates[card] = nil end
 	end))
-	if isSelected then object.SetSelected(object, true) end
+	if selected then object.SetSelected(object, true) end
+	card.Parent = parent
 	return object
 end
 

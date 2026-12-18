@@ -1,3 +1,4 @@
+local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
 
@@ -13,6 +14,7 @@ local UIAnimator: any = setmetatable({}, {
 local RoundUI = {}
 
 local gui: ScreenGui? = nil
+local player = Players.LocalPlayer
 local cardView: any = nil
 local uiController: any = nil
 local soundController: any = nil
@@ -33,6 +35,7 @@ local locked = false
 local rulePending = false
 local ruleSubmitted = false
 local gridActive = false
+local introFinished = false
 local autoLockHandled = false
 local currentPickEndsAt: number? = nil
 local lockButtonOriginalText: string? = nil
@@ -62,6 +65,10 @@ local focusArrivalComplete = false
 local pendingAutoLock = false
 local focusToken = 0
 local focusedView: any = nil
+local focusedCardId: string? = nil
+local cachedGridPayload: {any} = {}
+local gridViewById: {[string]: any} = {}
+local gridDtoById: {[string]: {[string]: any}} = {}
 local focusClone: any = nil
 local focusConnections: {RBXScriptConnection} = {}
 local focusScrollSnapshot: any = nil
@@ -344,27 +351,29 @@ local function restoreGridPresentation()
 	focusScrollSnapshot = nil
 end
 
-local function restoreGridCards(animate: boolean)
-	local instances: {Instance} = {}
-	for _, view in ipairs(gridViews) do
+local function restoreGridCards(animate: boolean, token: number?)
+	for index, view in ipairs(gridViews) do
 		local object = cardGui(view)
 		if object and object.Parent then
-			if type(view.SetInteractive) == "function" then view:SetInteractive(false) end
-			if UIAnimator.Cancel then UIAnimator.Cancel(object) end
-			if UIAnimator.RestoreDesign then UIAnimator.RestoreDesign(object) end
-			object.Visible = true
-			for _, descendant in ipairs(object:GetDescendants()) do
-				if descendant:IsA("UIScale") then descendant.Scale = descendant:GetAttribute("BaseScale") or 1 end
+			if type(view.RestoreGridState) == "function" then
+				view:RestoreGridState()
+			else
+				if UIAnimator.Cancel then UIAnimator.Cancel(object) end
+				if UIAnimator.RestoreDesign then UIAnimator.RestoreDesign(object) end
+				object.Visible = true
 			end
-			table.insert(instances, object)
+			if animate and type(view.SetScaleFactor) == "function" then
+				view:SetScaleFactor("Hide", 0, false)
+				local stagger = math.min((index - 1) * Config.UI.Focus.GridStep, Config.UI.Stagger.Max)
+				task.delay(stagger, function()
+					if token and token ~= focusToken then return end
+					if object.Parent then
+						local duration = math.max(0.01, Config.UI.Focus.ReturnTime - stagger)
+						view:SetScaleFactor("Hide", 1, true, duration)
+					end
+				end)
+			end
 		end
-	end
-	if animate and #instances > 0 then
-		UIAnimator.ScaleIn(instances, {
-			Step = Config.UI.Focus.GridStep,
-			Time = Config.UI.Focus.ReturnTime,
-			Reset = true,
-		})
 	end
 	if examplesPanel and examplesPanel.Parent then
 		if UIAnimator.RestoreDesign then UIAnimator.RestoreDesign(examplesPanel) end
@@ -377,12 +386,6 @@ local function restoreGridCards(animate: boolean)
 				Reset = true,
 			})
 		end
-	end
-end
-
-local function setGridInteractions(enabled: boolean)
-	for _, view in ipairs(gridViews) do
-		if type(view.SetInteractive) == "function" then view:SetInteractive(enabled) end
 	end
 end
 
@@ -412,18 +415,81 @@ cardGui = function(view: any): GuiObject?
 	return if result and result:IsA("GuiObject") then result else nil
 end
 
-local function gridInstances(exceptView: any?): {Instance}
-	local result: {Instance} = {}
+local function debugCardFocus(message: string)
+	if Config.Debug.CardFocus == true then print(string.format("%s: [CardFocus] %s", Config.Game.DisplayName, message)) end
+end
+
+local function setInteractable(object: GuiObject, enabled: boolean)
+	pcall(function() object.Interactable = enabled end)
+end
+
+local function clearGridPointerStates()
 	for _, view in ipairs(gridViews) do
-		if view ~= exceptView then
-			local object = cardGui(view)
-			if object then
-				trackAnimation(object)
-				table.insert(result, object)
-			end
+		if type(view.ClearHoverPress) == "function" then view:ClearHoverPress() end
+	end
+end
+
+local function transitionFocusState(nextState: string, cardId: string?)
+	if focusState == nextState and (nextState ~= "Focused" or focusedCardId == cardId) then return end
+	local previous = focusState
+	focusState = nextState
+	focusedCardId = if nextState == "Focused" then cardId else nil
+	debugCardFocus(string.format("%s->%s card=%s", previous, nextState, cardId or selectedCardId or "none"))
+	if nextState ~= "Browsing" then clearGridPointerStates() end
+end
+
+local lastGridGateDebug: string? = nil
+
+local function IsGridInteractive(): boolean
+	local allowed = true
+	local reason = "ready"
+	if focusState ~= "Browsing" then
+		allowed = false
+		reason = "focus state is " .. focusState
+	elseif not introFinished then
+		allowed = false
+		reason = "intro is not finished"
+	elseif type(UIAnimator.IsClosing) == "function" and roundScreen and UIAnimator.IsClosing(roundScreen) then
+		allowed = false
+		reason = "RoundScreen is closing"
+	elseif focusLayer and focusLayer.Visible then
+		allowed = false
+		reason = "FocusLayer is visible"
+	end
+	local gateDebug = string.format("IsGridInteractive=%s reason=%s", tostring(allowed), reason)
+	if gateDebug ~= lastGridGateDebug then
+		debugCardFocus(gateDebug)
+		lastGridGateDebug = gateDebug
+	end
+	if not allowed then clearGridPointerStates() end
+	return allowed
+end
+
+local function setFocusLayerInput(enabled: boolean)
+	if not focusLayer then return end
+	focusLayer.Active = false
+	setInteractable(focusLayer, enabled)
+	for _, descendant in ipairs(focusLayer:GetDescendants()) do
+		if descendant:IsA("GuiObject") then
+			local isReturnButton = enabled and returnButton ~= nil and descendant == returnButton
+			descendant.Active = isReturnButton
+			setInteractable(descendant, isReturnButton)
 		end
 	end
-	return result
+end
+
+local function hideFocusLayer()
+	if not focusLayer then return end
+	for _, descendant in ipairs(focusLayer:GetDescendants()) do
+		if descendant:IsA("GuiObject") then
+			descendant.Visible = false
+			descendant.Active = false
+			setInteractable(descendant, false)
+		end
+	end
+	focusLayer.Visible = false
+	focusLayer.Active = false
+	setInteractable(focusLayer, false)
 end
 
 local function setFocusControlsVisible(visible: boolean, animate: boolean?)
@@ -431,6 +497,7 @@ local function setFocusControlsVisible(visible: boolean, animate: boolean?)
 	if returnButton and returnButton.Parent then table.insert(objects, returnButton) end
 	if focusHint and focusHint.Parent then table.insert(objects, focusHint) end
 	if visible then
+		setFocusLayerInput(true)
 		for _, object in ipairs(objects) do
 			if object.Parent then UIAnimator.Clear(object) end
 			if object:IsA("GuiObject") then object.Visible = true end
@@ -456,7 +523,11 @@ local function setFocusControlsVisible(visible: boolean, animate: boolean?)
 			if object:IsA("GuiObject") then object.Visible = false end
 		end
 	end
-	if returnButton and returnButton.Parent and not visible then returnButton.Active = false end
+	if returnButton and returnButton.Parent and not visible then
+		returnButton.Active = false
+		setInteractable(returnButton, false)
+	end
+	if not visible then setFocusLayerInput(false) end
 end
 
 failFocusToSelection = function()
@@ -479,8 +550,8 @@ failFocusToSelection = function()
 	restoreGridPresentation()
 	restoreGridCards(false)
 	restoreFocusGeometry()
-	if focusLayer and focusLayer.Parent then focusLayer.Visible = false end
 	setFocusControlsVisible(false, false)
+	hideFocusLayer()
 	local selectedView = focusedView
 	for _, view in ipairs(gridViews) do
 		if cardGui(view) then
@@ -492,8 +563,7 @@ failFocusToSelection = function()
 	if focusHintTextObject and focusHintTextObject.Parent and focusHintOriginalText ~= nil then
 		(focusHintTextObject :: any).Text = focusHintOriginalText
 	end
-	focusState = if locked then "Locked" elseif lockPending then "Locking" else "Browsing"
-	setGridInteractions(gridActive and not locked and not lockPending)
+	transitionFocusState(if locked then "Locked" elseif lockPending then "Locking" else "Browsing", focusedCardId)
 	setButtonEnabled(lockInButton, gridActive and selectedCardId ~= nil and not locked and not lockPending)
 end
 
@@ -519,7 +589,7 @@ clearFocus = function()
 	if returnButton and returnButton.Parent then UIAnimator.Clear(returnButton) end
 	if focusHint and focusHint.Parent then UIAnimator.Clear(focusHint) end
 	setFocusControlsVisible(false, false)
-	if focusLayer and focusLayer.Parent then focusLayer.Visible = false end
+	hideFocusLayer()
 	focusedView = nil
 	selectedCardId = nil
 	restoreSelectedCardName()
@@ -527,9 +597,9 @@ clearFocus = function()
 		(focusHintTextObject :: any).Text = focusHintOriginalText
 	end
 	if lockButtonOriginalText then setLockButtonText(lockButtonOriginalText) end
-	focusState = "Browsing"
+	transitionFocusState("Browsing")
 	lockPending = false
-	setGridInteractions(gridActive)
+	clearGridPointerStates()
 end
 
 local function cancelTimer()
@@ -549,6 +619,8 @@ local function clearCards()
 	end
 	table.clear(cardViews)
 	table.clear(gridViews)
+	table.clear(gridViewById)
+	table.clear(gridDtoById)
 	if lockedCardView then
 		lockedCardView:Destroy()
 		lockedCardView = nil
@@ -606,11 +678,10 @@ end
 
 local function setGridEnabled(enabled: boolean)
 	gridActive = enabled
+	introFinished = enabled
+	if not enabled then clearGridPointerStates() end
 	for _, view in ipairs(gridViews) do
-		if view.CardId then
-			view:SetState(if enabled then "Normal" else "Dim")
-			if type(view.SetInteractive) == "function" then view:SetInteractive(enabled) end
-		end
+		if view.CardId then view:SetState(if enabled then "Normal" else "Dim") end
 	end
 	setButtonEnabled(lockInButton, enabled and selectedCardId ~= nil and not locked and not lockPending)
 end
@@ -637,6 +708,16 @@ local function populateGrid(cardDtos: any)
 	if not cardView or type(cardView.Create) ~= "function" or type(cardDtos) ~= "table" then return end
 	local grid = findCardGrid()
 	if not grid then return end
+	local edgePadding = math.max(0, tonumber(Config.UI.Card.HoverEdgePadding) or 0)
+	if edgePadding > 0 and not grid:FindFirstChildWhichIsA("UIPadding") then
+		local padding = Instance.new("UIPadding")
+		padding.Name = "CardHoverPadding"
+		padding.PaddingLeft = UDim.new(0, edgePadding)
+		padding.PaddingRight = UDim.new(0, edgePadding)
+		padding.PaddingTop = UDim.new(0, edgePadding)
+		padding.PaddingBottom = UDim.new(0, edgePadding)
+		padding.Parent = grid
+	end
 	local layout = grid:FindFirstChildWhichIsA("UIGridLayout")
 	if not layout then
 		warnMissingGui("RoundScreen.GridPanel.Container.UIGridLayout", grid)
@@ -646,24 +727,93 @@ local function populateGrid(cardDtos: any)
 
 	local views = {}
 	for index, dto in ipairs(cardDtos) do
-		local view = cardView.Create(dto, grid, { clickable = true })
+		local view = cardView.Create(dto, grid, { clickable = true, IsGridInteractive = IsGridInteractive })
 		if view then
 			view.Instance.LayoutOrder = index
-			view:SetState("Dim")
+			view:SetState(if introFinished then "Normal" else "Dim", true)
 			table.insert(cardViews, view)
 			table.insert(gridViews, view)
+			gridViewById[dto.id] = view
+			gridDtoById[dto.id] = dto
 			table.insert(views, view)
 			local clicked = view.Clicked
-			local clickedDto = dto
 			if clicked then
 				table.insert(cardConnections, clicked:Connect(function(cardId: string)
-					if not gridActive or locked or lockPending or focusBusy or type(cardId) ~= "string" then return end
-					if focusCard then focusCard(view, clickedDto) end
+					if type(cardId) ~= "string" or not IsGridInteractive() then return end
+					local liveView = gridViewById[cardId]
+					local liveDto = gridDtoById[cardId]
+					if liveView and liveDto and focusCard then focusCard(liveView, liveDto) end
 				end))
 			end
 		end
 	end
 	staggerViews(views)
+end
+
+local function checkGridIntegrity(): (boolean, string)
+	if #gridViews ~= #cachedGridPayload then return false, string.format("card count %d expected %d", #gridViews, #cachedGridPayload) end
+	local playerGui = player:FindFirstChildOfClass("PlayerGui")
+	for index, view in ipairs(gridViews) do
+		local object = cardGui(view)
+		if not object or not object.Parent then return false, string.format("card %d instance missing", index) end
+		if not object.Visible then return false, string.format("%s is hidden", object.Name) end
+		if type(view.IsHitTargetReady) ~= "function" or not view:IsHitTargetReady() then
+			return false, string.format("%s hit target is not active/interactable", object.Name)
+		end
+		if type(view.IsScaleReset) ~= "function" or not view:IsScaleReset() then
+			return false, string.format("%s CardScale is not reset", object.Name)
+		end
+		if type(view.IsZIndexReset) == "function" and not view:IsZIndexReset() then
+			return false, string.format("%s ZIndex values are not at BaseZIndex", object.Name)
+		end
+		local scaleCount = 0
+		for _, descendant in ipairs(object:GetDescendants()) do
+			if descendant:IsA("UIScale") then
+				scaleCount += 1
+				if descendant.Name ~= "CardScale" then return false, string.format("%s has extra UIScale %s", object.Name, descendant.Name) end
+			end
+		end
+		if scaleCount ~= 1 then return false, string.format("%s has %d UIScale instances", object.Name, scaleCount) end
+		if playerGui and view.ClickTarget and view.ClickTarget:IsA("GuiObject") then
+			local center = object.AbsolutePosition + object.AbsoluteSize * 0.5
+			local stack = playerGui:GetGuiObjectsAtPosition(math.floor(center.X), math.floor(center.Y))
+			local targetIndex = table.find(stack, view.ClickTarget)
+			if not targetIndex then return false, string.format("%s HitArea is not in the card-center hit stack", object.Name) end
+			for stackIndex = 1, targetIndex - 1 do
+				local overlay = stack[stackIndex]
+				if overlay.Active and overlay.Interactable and overlay.Visible and not overlay:IsDescendantOf(object) then
+					return false, string.format("%s is blocked at card center by %s", object.Name, overlay:GetFullName())
+				end
+			end
+		end
+	end
+	return true, "all cards restored"
+end
+
+local function destroyGridViewsOnly()
+	clearConnections(cardConnections)
+	for _, view in ipairs(gridViews) do
+		if view and type(view.Destroy) == "function" then view:Destroy() end
+		local index = table.find(cardViews, view)
+		if index then table.remove(cardViews, index) end
+	end
+	table.clear(gridViews)
+	table.clear(gridViewById)
+	table.clear(gridDtoById)
+end
+
+local function RebuildGrid()
+	debugCardFocus("RebuildGrid invoked from Return integrity failure")
+	destroyGridViewsOnly()
+	if gridContainer then gridContainer.Visible = true end
+	hideFocusLayer()
+	selectedCardId = nil
+	focusedCardId = nil
+	focusedView = nil
+	transitionFocusState("Browsing")
+	populateGrid(cachedGridPayload)
+	for _, view in ipairs(gridViews) do view:RestoreGridState() end
+	setButtonEnabled(lockInButton, false)
 end
 
 sendLockCard = function(isAutomatic: boolean): boolean
@@ -674,9 +824,9 @@ sendLockCard = function(isAutomatic: boolean): boolean
 		return false
 	end
 	lockPending = true
-	focusState = "Locking"
+	transitionFocusState("Locking", selectedCardId)
 	pendingAutoLock = false
-	setGridInteractions(false)
+	clearGridPointerStates()
 	setButtonEnabled(lockInButton, false)
 	setLockButtonText("LOCKING…")
 	setFocusControlsVisible(false, false)
@@ -766,7 +916,7 @@ local function raiseFocusClone(cloneGui: GuiObject)
 end
 
 focusCard = function(view: any, dto: {[string]: any})
-	if not gridActive or locked or lockPending or focusBusy or focusState ~= "Browsing" then return end
+	if not IsGridInteractive() then return end
 	if not focusReferencesAvailable() then
 		focusFallbackForRound = true
 		focusModeAvailable = false
@@ -783,36 +933,39 @@ focusCard = function(view: any, dto: {[string]: any})
 		return
 	end
 	if focusClone and clearFocus then clearFocus() end
-	view:SetInteractive(false)
 	layer.Visible = true
+	setFocusLayerInput(true)
+	slot.Visible = true
 	if not configureFocusLayout(original) then
 		layer.Visible = false
+		setFocusLayerInput(false)
 		focusFallbackForRound = true
 		focusModeAvailable = false
-		view:SetInteractive(gridActive)
 		legacySelectCard(view, dto)
 		return
 	end
 	saveGridPresentation()
 	focusToken += 1
 	local token = focusToken
-	focusState = "Focused"
+	transitionFocusState("Focused", view.CardId)
 	focusBusy = true
 	focusArrivalComplete = false
 	pendingAutoLock = false
 	selectedCardId = view.CardId
 	focusedView = view
 	RunService.Heartbeat:Wait()
-	if token ~= focusToken or not gridActive or not original.Parent or not focusReferencesAvailable() then
+	if token ~= focusToken then return end
+	if not original.Parent or not focusReferencesAvailable() then
 		restoreGridPresentation()
 		restoreGridCards(false)
 		restoreFocusGeometry()
 		layer.Visible = false
+		setFocusLayerInput(false)
 		focusBusy = false
-		focusState = "Browsing"
 		focusedView = nil
 		selectedCardId = nil
-		view:SetInteractive(gridActive)
+		transitionFocusState("Browsing")
+		focusToken += 1
 		return
 	end
 	local targetAnchor = original.AnchorPoint
@@ -824,13 +977,14 @@ focusCard = function(view: any, dto: {[string]: any})
 		restoreGridCards(false)
 		restoreFocusGeometry()
 		layer.Visible = false
+		setFocusLayerInput(false)
 		focusBusy = false
-		focusState = "Browsing"
 		focusedView = nil
 		selectedCardId = nil
+		transitionFocusState("Browsing")
+		focusToken += 1
 		focusFallbackForRound = true
 		focusModeAvailable = false
-		view:SetInteractive(gridActive)
 		legacySelectCard(view, dto)
 		return
 	end
@@ -853,7 +1007,6 @@ focusCard = function(view: any, dto: {[string]: any})
 	view:SetSelected(true)
 	if UIAnimator.SetHidden then UIAnimator.SetHidden(original, true) end
 	original.Visible = true
-	setGridInteractions(false)
 
 	local function hideGrid()
 		if token == focusToken and focusClone == clone and gridContainer and gridContainer.Parent then
@@ -861,11 +1014,15 @@ focusCard = function(view: any, dto: {[string]: any})
 		end
 	end
 	task.delay(Config.UI.Focus.GridHideTime + Config.UI.Stagger.Max + 0.2, hideGrid)
-	local scaleOutOk = pcall(UIAnimator.ScaleOut, gridInstances(view), {
-		Step = Config.UI.Focus.GridStep,
-		Time = Config.UI.Focus.GridHideTime,
-	}, hideGrid)
-	if not scaleOutOk then hideGrid() end
+	for index, gridView in ipairs(gridViews) do
+		if gridView ~= view and type(gridView.SetScaleFactor) == "function" then
+			local stagger = math.min((index - 1) * Config.UI.Focus.GridStep, Config.UI.Stagger.Max)
+			task.delay(stagger, function()
+				if token ~= focusToken or focusClone ~= clone then return end
+				gridView:SetScaleFactor("Hide", 0, true, Config.UI.Focus.GridHideTime)
+			end)
+		end
+	end
 	if examplesPanel and examplesPanel.Parent then
 		trackAnimation(examplesPanel)
 		UIAnimator.ScaleOut({ examplesPanel }, {
@@ -894,7 +1051,7 @@ focusCard = function(view: any, dto: {[string]: any})
 end
 
 returnFocusedCard = function()
-	if focusState ~= "Focused" or focusBusy or not focusClone or not focusedView then return end
+	if focusState ~= "Focused" or not focusClone or not focusedView then return end
 	local clone = focusClone
 	local view = focusedView
 	local cloneGui = cardGui(clone)
@@ -903,23 +1060,56 @@ returnFocusedCard = function()
 		if failFocusToSelection then failFocusToSelection() end
 		return
 	end
+
 	focusBusy = true
 	focusToken += 1
 	local token = focusToken
+	transitionFocusState("Returning", focusedCardId)
 	setButtonEnabled(lockInButton, false)
 	setFocusControlsVisible(false, true)
-	if UIAnimator.Cancel then UIAnimator.Cancel(cloneGui) end
 	if soundController and type(soundController.Play) == "function" then soundController.Play("Back") end
 
-	local ok, target = pcall(function()
+	local finished = false
+	local function finishReturn()
+		if finished or token ~= focusToken then return end
+		finished = true
+		clearConnections(focusConnections)
+		if UIAnimator.Cancel then UIAnimator.Cancel(cloneGui) end
+		if UIAnimator.Clear then UIAnimator.Clear(cloneGui) end
+		if clone and type(clone.Destroy) == "function" then clone:Destroy() end
+		focusClone = nil
 		restoreGridPresentation()
 		restoreGridCards(false)
+		if original.Parent then original.Visible = true end
+		restoreFocusGeometry()
+		setFocusControlsVisible(false, false)
+		hideFocusLayer()
+		focusedView = nil
+		selectedCardId = nil
+		restoreSelectedCardName()
+		if focusHintTextObject and focusHintTextObject.Parent and focusHintOriginalText ~= nil then
+			(focusHintTextObject :: any).Text = focusHintOriginalText
+		end
+		if lockButtonOriginalText then setLockButtonText(lockButtonOriginalText) end
+		focusBusy = false
+		pendingAutoLock = false
+		transitionFocusState("Browsing")
+		focusToken += 1
+		local integrityOk, reason = checkGridIntegrity()
+		if Config.Debug.CardFocus == true then debugCardFocus("Return integrity=" .. tostring(integrityOk) .. " reason=" .. reason) end
+		if not integrityOk then RebuildGrid() end
+		setButtonEnabled(lockInButton, false)
+	end
+
+	task.delay(Config.UI.Focus.ReturnTime + Config.UI.Stagger.Max + 0.25, finishReturn)
+	local ok, target = pcall(function()
+		restoreGridPresentation()
 		original.Visible = true
 		if UIAnimator.SetHidden then UIAnimator.SetHidden(original, false) end
 		RunService.Heartbeat:Wait()
 		if token ~= focusToken or focusClone ~= clone or not original.Parent then return nil end
-		local currentRect = focusRect(original, cloneGui.AnchorPoint)
-		restoreGridCards(true)
+		local destination = focusRect(original, cloneGui.AnchorPoint)
+		restoreGridCards(true, token)
 		if examplesPanel and examplesPanel.Parent then
 			UIAnimator.ScaleIn({ examplesPanel }, {
 				Step = 0,
@@ -928,44 +1118,12 @@ returnFocusedCard = function()
 				Reset = true,
 			})
 		end
-		return currentRect
+		return destination
 	end)
 	if not ok or type(target) ~= "table" then
-		if failFocusToSelection then failFocusToSelection() end
+		finishReturn()
 		return
 	end
-
-	local finished = false
-	local function finishReturn()
-		if finished or token ~= focusToken or focusClone ~= clone then return end
-		finished = true
-		clearConnections(focusConnections)
-		if UIAnimator.Cancel then UIAnimator.Cancel(cloneGui) end
-		if UIAnimator.Clear then UIAnimator.Clear(cloneGui) end
-		if clone and type(clone.Destroy) == "function" then clone:Destroy() end
-		if original.Parent then original.Visible = true end
-		focusClone = nil
-			focusedView = nil
-		restoreGridPresentation()
-		if focusLayer then focusLayer.Visible = false end
-		restoreFocusGeometry()
-		for _, item in ipairs(gridViews) do
-			item:SetSelected(false)
-			item:SetState("Normal")
-		end
-		selectedCardId = nil
-		focusState = "Browsing"
-		focusBusy = false
-		pendingAutoLock = false
-		setGridInteractions(gridActive and not locked and not lockPending)
-		setFocusControlsVisible(false, false)
-		restoreSelectedCardName()
-		if focusHintTextObject and focusHintTextObject.Parent and focusHintOriginalText ~= nil then
-			(focusHintTextObject :: any).Text = focusHintOriginalText
-		end
-		setButtonEnabled(lockInButton, false)
-	end
-	task.delay(Config.UI.Focus.ReturnTime + 0.25, finishReturn)
 	local flyOk = pcall(UIAnimator.FlyTo, cloneGui, target, Config.UI.Focus.ReturnTime, finishReturn)
 	if not flyOk then finishReturn() end
 end
@@ -973,9 +1131,8 @@ end
 local function finishPickPhase(token: number)
 	if token ~= roundToken then return end
 	gridActive = false
-	for _, view in ipairs(gridViews) do
-		if type(view.SetInteractive) == "function" then view:SetInteractive(false) end
-	end
+	introFinished = false
+	if focusState == "Browsing" then transitionFocusState("Locked") end
 	setButtonEnabled(lockInButton, false)
 	if not autoLockHandled then
 		autoLockHandled = true
@@ -1133,7 +1290,7 @@ local function onLockButtonActivated()
 end
 
 local function bindFocusControls()
-	if focusLayer and focusLayer.Parent then focusLayer.Visible = false end
+	if focusLayer and focusLayer.Parent then hideFocusLayer() end
 	if returnButton and returnButton.Parent then
 		returnButton.Visible = false
 		returnButton.Active = false
@@ -1143,12 +1300,20 @@ local function bindFocusControls()
 	end
 	if roundScreen and roundScreen.Parent then
 		table.insert(connections, roundScreen:GetPropertyChangedSignal("Visible"):Connect(function()
-			if not roundScreen.Visible and focusClone and clearFocus then clearFocus() end
+			if not roundScreen.Visible then
+				introFinished = false
+				clearGridPointerStates()
+				if focusClone and clearFocus then clearFocus() end
+			end
 		end))
 	end
 	if gui then
 		table.insert(connections, gui:GetPropertyChangedSignal("Enabled"):Connect(function()
-			if not gui.Enabled and focusClone and clearFocus then clearFocus() end
+			if not gui.Enabled then
+				introFinished = false
+				clearGridPointerStates()
+				if focusClone and clearFocus then clearFocus() end
+			end
 		end))
 	end
 	local function monitorReference(object: Instance?)
@@ -1230,9 +1395,10 @@ function RoundUI.Init(screenGui: ScreenGui)
 end
 
 function RoundUI.OnMatchStarted(_payload: any?)
+	introFinished = false
 	currentPickEndsAt = nil
 	if clearFocus then clearFocus() end
-	focusState = "Browsing"
+	transitionFocusState("Browsing")
 	focusBusy = false
 	pendingAutoLock = false
 	clearAnimationTargets()
@@ -1260,7 +1426,7 @@ function RoundUI.OnRoundStart(payload: {[string]: any})
 	currentPickEndsAt = payload.pickEndsAt
 	selectedCardId = nil
 	selectedOptionId = nil
-	focusState = "Browsing"
+	transitionFocusState("Browsing")
 	focusBusy = false
 	focusFallbackForRound = false
 	pendingAutoLock = false
@@ -1270,6 +1436,7 @@ function RoundUI.OnRoundStart(payload: {[string]: any})
 	rulePending = false
 	autoLockHandled = false
 	gridActive = false
+	introFinished = false
 	clearCards()
 	clearOptions()
 	if lockButtonOriginalText then setLockButtonText(lockButtonOriginalText) end
@@ -1292,7 +1459,13 @@ function RoundUI.OnRoundStart(payload: {[string]: any})
 	setVisible({ "NoCardPointsNote", "NoCardNote" }, false)
 	populateSampleCards(payload.green, greenContainer, "Valid", -1)
 	populateSampleCards(payload.red, redContainer, "Invalid", 1)
-	populateGrid(payload.grid)
+	table.clear(cachedGridPayload)
+	if type(payload.grid) == "table" then
+		for _, dto in ipairs(payload.grid) do
+			if type(dto) == "table" then table.insert(cachedGridPayload, table.clone(dto)) end
+		end
+	end
+	populateGrid(cachedGridPayload)
 	showRoundScreen("Intro")
 	setGridEnabled(false)
 	setButtonEnabled(lockInButton, false)
@@ -1305,26 +1478,20 @@ function RoundUI.OnCardLockAck(payload: {[string]: any})
 	lockPending = false
 	if payload.ok == true then
 		locked = true
-		focusState = "Locked"
+		transitionFocusState("Locked", selectedCardId)
 		focusBusy = false
 		focusArrivalComplete = true
 		pendingAutoLock = false
 		if type(payload.cardId) == "string" then selectedCardId = payload.cardId end
 		gridActive = false
-		setGridInteractions(false)
 		for _, view in ipairs(gridViews) do
 			if view.CardId == selectedCardId then
 				view:SetState("Locked")
-				UIAnimator.Pulse(view.Instance)
 			else
 				view:SetState("Dim")
 			end
 		end
-		if focusClone then
-			focusClone:SetState("Locked")
-			local cloneGui = cardGui(focusClone)
-			if cloneGui then UIAnimator.Pulse(cloneGui) end
-		end
+		if focusClone then focusClone:SetState("Locked") end
 		setButtonEnabled(lockInButton, false)
 		setLockButtonText("LOCKED")
 		setText({ "PickStatusLabel" }, "Card locked", true)
@@ -1334,7 +1501,7 @@ function RoundUI.OnCardLockAck(payload: {[string]: any})
 			UIAnimator.PopIn(focusHint)
 		end
 	elseif currentPickEndsAt and workspace:GetServerTimeNow() < currentPickEndsAt then
-		focusState = if focusModeAvailable and focusClone then "Focused" else "Browsing"
+		transitionFocusState(if focusModeAvailable and focusClone then "Focused" else "Browsing", if focusModeAvailable and focusClone then selectedCardId else nil)
 		focusBusy = if focusModeAvailable and focusClone then not focusArrivalComplete else false
 		if lockButtonOriginalText then setLockButtonText(lockButtonOriginalText) end
 		setText({ "PickStatusLabel" }, string.format("%s: card could not be locked; choose again", Config.Game.DisplayName), true)
@@ -1358,6 +1525,7 @@ end
 
 function RoundUI.OnRuleOptions(payload: {[string]: any})
 	if type(payload) ~= "table" then return end
+	introFinished = false
 	if uiController and type(uiController.OnRuleOptions) == "function" then uiController.OnRuleOptions(payload) end
 	if clearFocus then clearFocus() end
 	roundToken += 1
@@ -1399,6 +1567,7 @@ function RoundUI.OnRoundReveal(_payload: any?)
 end
 
 function RoundUI.OnPodiumShow(_payload: any?)
+	introFinished = false
 	cancelRoundTasks()
 	if clearFocus then clearFocus() end
 	gridActive = false
@@ -1408,6 +1577,7 @@ function RoundUI.OnPodiumShow(_payload: any?)
 end
 
 function RoundUI.OnMatchEnded(_payload: any?)
+	introFinished = false
 	cancelRoundTasks()
 	if clearFocus then clearFocus() end
 	clearAnimationTargets()
@@ -1425,7 +1595,7 @@ function RoundUI.OnMatchEnded(_payload: any?)
 	setButtonEnabled(lockInButton, false)
 	if lockButtonOriginalText then setLockButtonText(lockButtonOriginalText) end
 	setText({ "RoundLabel", "PhaseLabel", "PickStatusLabel", "PickProgressLabel" }, "")
-	focusState = "Browsing"
+	transitionFocusState("Browsing")
 	focusBusy = false
 	pendingAutoLock = false
 end

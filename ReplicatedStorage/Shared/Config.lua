@@ -191,6 +191,7 @@ Config.UI = {
 		StateOverlayTransparency = 0.35,
 		DimTransparency = 0.5,
 		FlashTime = 0.12,
+		HoverEdgePadding = 8,
 	},
 	Screens = {
 		PadHUD = "Pop",
@@ -301,6 +302,8 @@ Config.Pads = {
 
 Config.Debug = {
 	Pads = false,
+	CardFocus = false,
+	GuiHit = false,
 }
 
 --[[
@@ -340,19 +343,26 @@ Config.Bots = {
 }
 
 Config.Sounds = {
-	Click = "",
-	Hover = "",
-	Open = "",
-	Close = "",
-	Lock = "",
-	Tick = "",
-	Correct = "",
-	Wrong = "",
-	Legendary = "",
-	Win = "",
-	Reveal = "",
-	Select = "",
-	Back = "",
+	Enabled = true,
+	MasterVolume = 1,
+	Debug = false,
+	Hover = { Id = "", Volume = 0.35, Speed = 1, SpeedJitter = 0.05, Cooldown = 0.06 },
+	Click = { Id = "", Volume = 0.5, Speed = 1, SpeedJitter = 0.03, Cooldown = 0.04 },
+	Open = { Id = "", Volume = 0.45, Speed = 1, SpeedJitter = 0.03, Cooldown = 0.08 },
+	Close = { Id = "", Volume = 0.4, Speed = 1, SpeedJitter = 0.03, Cooldown = 0.08 },
+	Select = { Id = "", Volume = 0.55, Speed = 1, SpeedJitter = 0.04, Cooldown = 0.08 },
+	Back = { Id = "", Volume = 0.45, Speed = 1, SpeedJitter = 0.03, Cooldown = 0.08 },
+	Lock = { Id = "", Volume = 0.6, Speed = 1, SpeedJitter = 0.03, Cooldown = 0.08 },
+	Tick = { Id = "", Volume = 0.3, Speed = 1, SpeedJitter = 0.02, Cooldown = 0.05 },
+	Correct = { Id = "", Volume = 0.65, Speed = 1, SpeedJitter = 0.03, Cooldown = 0.08 },
+	Wrong = { Id = "", Volume = 0.55, Speed = 1, SpeedJitter = 0.03, Cooldown = 0.08 },
+	Legendary = { Id = "", Volume = 0.8, Speed = 1, SpeedJitter = 0.04, Cooldown = 0.08 },
+	Win = { Id = "", Volume = 0.8, Speed = 1, SpeedJitter = 0.03, Cooldown = 0.1 },
+	Reveal = { Id = "", Volume = 0.6, Speed = 1, SpeedJitter = 0.03, Cooldown = 0.08 },
+	Notify = { Id = "", Volume = 0.45, Speed = 1, SpeedJitter = 0.02, Cooldown = 0.08 },
+	Error = { Id = "", Volume = 0.5, Speed = 1, SpeedJitter = 0.02, Cooldown = 0.08 },
+	TutorialStep = { Id = "", Volume = 0.5, Speed = 1, SpeedJitter = 0.03, Cooldown = 0.08 },
+	Whoosh = { Id = "", Volume = 0.55, Speed = 1, SpeedJitter = 0.05, Cooldown = 0.08 },
 }
 
 Config.RemoteFolderName = "RemoteFolder"

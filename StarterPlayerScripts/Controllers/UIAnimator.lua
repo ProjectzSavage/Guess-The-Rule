@@ -1,3 +1,4 @@
+local Players = game:GetService("Players")
 local TweenService = game:GetService("TweenService")
 local UserInputService = game:GetService("UserInputService")
 local Config: any = nil
@@ -480,6 +481,25 @@ function UIAnimator.SetSoundController(controller: any)
 	soundController = controller
 end
 
+function UIAnimator.IsOpen(frame: GuiObject): boolean
+	local state = screenStates[frame]
+	return frame ~= nil and frame.Parent ~= nil and frame.Visible and state ~= nil and state.Open and not state.Closing
+end
+
+function UIAnimator.IsClosing(frame: GuiObject): boolean
+	local state = screenStates[frame]
+	return state ~= nil and state.Closing
+end
+
+local function playScreenSound(frame: GuiObject, opening: boolean)
+	if not soundController or type(soundController.Play) ~= "function" then return end
+	if frame.Name == "Toast" then
+		if opening then soundController.Play("Notify") end
+		return
+	end
+	soundController.Play(if opening then "Open" else "Close")
+end
+
 function UIAnimator.Open(frame: GuiObject, onDone: (() -> ())?)
 	if not frame or not frame:IsA("GuiObject") or not frame.Parent then
 		doneCallback(onDone)
@@ -490,6 +510,7 @@ function UIAnimator.Open(frame: GuiObject, onDone: (() -> ())?)
 		doneCallback(onDone)
 		return
 	end
+	playScreenSound(frame, true)
 	state.Token += 1
 	local token = state.Token
 	cancelTweens(frame)
@@ -574,6 +595,7 @@ function UIAnimator.Close(frame: GuiObject, immediate: boolean?, onDone: (() -> 
 		doneCallback(onDone)
 		return
 	end
+	playScreenSound(frame, false)
 	state.Token += 1
 	local token = state.Token
 	cancelTweens(frame)
@@ -630,7 +652,23 @@ function UIAnimator.Close(frame: GuiObject, immediate: boolean?, onDone: (() -> 
 end
 
 local function buttonIsDisabled(button: GuiButton): boolean
-	return button.Active == false or button:GetAttribute("Disabled") == true
+	return button.Active == false or button.Interactable == false or button:GetAttribute("Disabled") == true
+end
+
+local function logGuiHit(inputObject: InputObject?)
+	if not Config or Config.Debug.GuiHit ~= true then return end
+	local position = if inputObject and typeof(inputObject.Position) == "Vector3"
+		then Vector2.new(inputObject.Position.X, inputObject.Position.Y)
+		else UserInputService:GetMouseLocation()
+	local player = Players.LocalPlayer
+	local playerGui = player and player:FindFirstChildOfClass("PlayerGui")
+	if not playerGui then return end
+	local stack = playerGui:GetGuiObjectsAtPosition(math.floor(position.X), math.floor(position.Y))
+	print(string.format("%s: GuiHit at %.0f,%.0f (%d objects)", Config.Game.DisplayName, position.X, position.Y, #stack))
+	for index = 1, math.min(5, #stack) do
+		local object = stack[index]
+		print(string.format("  %d %s Active=%s Visible=%s ZIndex=%d", index, object:GetFullName(), tostring(object.Active), tostring(object.Visible), object.ZIndex))
+	end
 end
 
 local function bindConnections(binding: ButtonBinding)
@@ -696,7 +734,7 @@ local function cleanupButton(button: GuiButton)
 end
 
 function UIAnimator.BindButton(button: GuiButton)
-	if not button or not button:IsA("GuiButton") or not button.Parent or buttonBindings[button] then
+	if not button or not button:IsA("GuiButton") or not button.Parent or button:GetAttribute("UIAnimatorSkipBind") == true or buttonBindings[button] then
 		return
 	end
 	local scale = getOrCreateScale(button, "ButtonScale")
@@ -733,7 +771,9 @@ function UIAnimator.BindButton(button: GuiButton)
 			end
 			binding.Hovered = true
 			updateButton(binding)
-			if soundController and type(soundController.Play) == "function" then
+			if soundController and type(soundController.PlayHover) == "function" then
+				soundController.PlayHover(button)
+			elseif soundController and type(soundController.Play) == "function" then
 				soundController.Play("Hover")
 			end
 		end))
@@ -743,6 +783,17 @@ function UIAnimator.BindButton(button: GuiButton)
 			updateButton(binding)
 		end))
 	end
+	table.insert(binding.Connections, button.Activated:Connect(function(inputObject: InputObject?)
+		logGuiHit(inputObject)
+		if not soundController then return end
+		if buttonIsDisabled(button) then
+			if type(soundController.Play) == "function" then soundController.Play("Error") end
+		elseif type(soundController.PlayClick) == "function" then
+			soundController.PlayClick(button)
+		elseif type(soundController.Play) == "function" then
+			soundController.Play("Click")
+		end
+	end))
 	table.insert(binding.Connections, button.MouseButton1Down:Connect(function()
 		if buttonIsDisabled(button) then
 			return
@@ -755,6 +806,9 @@ function UIAnimator.BindButton(button: GuiButton)
 		updateButton(binding)
 	end))
 	table.insert(binding.Connections, button:GetPropertyChangedSignal("Active"):Connect(function()
+		updateButton(binding)
+	end))
+	table.insert(binding.Connections, button:GetPropertyChangedSignal("Interactable"):Connect(function()
 		updateButton(binding)
 	end))
 	table.insert(binding.Connections, button:GetAttributeChangedSignal("Disabled"):Connect(function()
@@ -789,13 +843,13 @@ function UIAnimator.AutoBind(root: Instance)
 		autoBindRootDestroying = nil
 	end
 	for _, object in ipairs(root:GetDescendants()) do
-		if object:IsA("GuiButton") then
+		if object:IsA("GuiButton") and object:GetAttribute("UIAnimatorSkipBind") ~= true then
 			UIAnimator.BindButton(object)
 		end
 	end
 	autoBindConnection = root.DescendantAdded:Connect(function(object)
 		snapshotObjectDesign(object)
-		if object:IsA("GuiButton") then
+		if object:IsA("GuiButton") and object:GetAttribute("UIAnimatorSkipBind") ~= true then
 			UIAnimator.BindButton(object)
 		end
 	end)

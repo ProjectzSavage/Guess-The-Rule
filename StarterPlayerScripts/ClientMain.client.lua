@@ -101,6 +101,9 @@ local CardView = controllers.CardView
 if CardView and UIAnimator and type(CardView.SetUIAnimator) == "function" then
 	CardView.SetUIAnimator(UIAnimator)
 end
+if CardView and SoundController and type(CardView.SetSoundController) == "function" then
+	CardView.SetSoundController(SoundController)
+end
 local PadUI = controllers.PadUI
 local RoundUI = controllers.RoundUI
 local RevealUI = controllers.RevealUI
