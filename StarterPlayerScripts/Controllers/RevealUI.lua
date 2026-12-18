@@ -488,7 +488,7 @@ end
 
 function RevealUI.OnRoundReveal(payload: {[string]: any})
 	if type(payload) ~= "table" then return end
-	if payload.isPractice == true then
+	if payload.isPractice == true or (uiController and type(uiController.IsTutorial) == "function" and uiController.IsTutorial()) then
 		cancelGrowTransition()
 	elseif type(payload.endsAt) == "number" then
 		scheduleGrowTransition(payload.endsAt)
@@ -515,12 +515,13 @@ function RevealUI.OnRoundReveal(payload: {[string]: any})
 	setVisible({ "PointsLabel", "RoundPoints" }, false)
 	populateResults(payload.results, currentIsPractice)
 
+	local tutorialMode = uiController and type(uiController.IsTutorial) == "function" and uiController.IsTutorial()
 	local skipButton = findRevealElement({ "SkipPracticeButton" })
 	if skipButton and skipButton:IsA("GuiButton") then
 		if skipButton:IsA("TextButton") then skipButton.Text = "SKIP PRACTICE" end
-		skipButton.Active = currentIsPractice
-		skipButton.AutoButtonColor = currentIsPractice
-		if currentIsPractice then
+		skipButton.Active = currentIsPractice and not tutorialMode
+		skipButton.AutoButtonColor = currentIsPractice and not tutorialMode
+		if currentIsPractice and not tutorialMode then
 			skipButton.Visible = true
 			UIAnimator.Open(skipButton)
 		else
@@ -529,17 +530,19 @@ function RevealUI.OnRoundReveal(payload: {[string]: any})
 	end
 
 	task.spawn(function() runRevealSteps(payload, token) end)
-	task.spawn(function()
-		while thisReveal == revealToken and type(payload.endsAt) == "number" do
-			local remaining = payload.endsAt - workspace:GetServerTimeNow()
-			if remaining <= 0 then break end
-			task.wait(math.min(Config.Network.RemoteRateLimit, remaining))
-		end
-		if thisReveal == revealToken then
-			stopLegendaryLoop()
-			closeSkipButton()
-		end
-	end)
+	if not tutorialMode then
+		task.spawn(function()
+			while thisReveal == revealToken and type(payload.endsAt) == "number" do
+				local remaining = payload.endsAt - workspace:GetServerTimeNow()
+				if remaining <= 0 then break end
+				task.wait(math.min(Config.Network.RemoteRateLimit, remaining))
+			end
+			if thisReveal == revealToken then
+				stopLegendaryLoop()
+				closeSkipButton()
+			end
+		end)
+	end
 end
 
 function RevealUI.OnMatchEnded(_payload: any?)

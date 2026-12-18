@@ -93,9 +93,6 @@ local function handleRealEvent(remoteName: string, payload: any)
 			if currentTutorialMode then UIController.SetTutorialMode(false) end
 			dispatch(remoteName, payload, true)
 			return
-		elseif remoteName == "PadStatus" or remoteName == "BotSetup" then
-			dispatch(remoteName, payload, true, true)
-			return
 		else
 			return
 		end
@@ -472,12 +469,26 @@ function UIController.OnMatchStarted(payload: {[string]: any})
 	localParticipantId = if type(payload.you) == "string" then payload.you else nil
 	UIController.SetState("Intro")
 	setText({ "MatchTitle", "ArenaLabel" }, string.format("%s — %s", Config.Game.DisplayName, tostring(payload.arenaName or "")))
+	if UIController.IsTutorial() then
+		setText({ "RoundLabel" }, Config.Tutorial.Text.RoundLabel)
+		local timerLabel = findNamed(gui, { "TimerLabel", "MatchTimer", "CountdownLabel" })
+		if timerLabel and timerLabel:IsA("GuiObject") then timerLabel.Visible = false end
+		local practiceBanner = findNamed(gui, { "PracticeBanner" })
+		if practiceBanner and practiceBanner:IsA("GuiObject") then practiceBanner.Visible = false end
+	end
 	playSound("Click")
 end
 
 function UIController.OnRoundReveal(payload: {[string]: any})
 	if type(payload) ~= "table" then return end
 	UIController.SetState("Reveal")
+	if UIController.IsTutorial() then
+		local timerLabel = findNamed(gui, { "TimerLabel", "MatchTimer", "CountdownLabel" })
+		if timerLabel and timerLabel:IsA("GuiObject") then timerLabel.Visible = false end
+		local skipPracticeButton = findFrame("SkipPracticeButton")
+		if skipPracticeButton then skipPracticeButton.Visible = false end
+		return
+	end
 	local skipPracticeButton = findFrame("SkipPracticeButton")
 	if skipPracticeButton then
 		if payload.isPractice == true and uiAnimator and type(uiAnimator.Open) == "function" then

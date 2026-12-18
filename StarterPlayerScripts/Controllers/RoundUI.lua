@@ -885,7 +885,8 @@ local function finishFocusArrival(token: number, clone: any)
 	end
 	focusArrivalComplete = true
 	focusBusy = false
-	if pendingAutoLock or (currentPickEndsAt and workspace:GetServerTimeNow() >= currentPickEndsAt) then
+	local tutorialMode = uiController and type(uiController.IsTutorial) == "function" and uiController.IsTutorial()
+	if not tutorialMode and (pendingAutoLock or (currentPickEndsAt and workspace:GetServerTimeNow() >= currentPickEndsAt)) then
 		pendingAutoLock = false
 		autoLockHandled = true
 		if sendLockCard then sendLockCard(true) end
@@ -1130,6 +1131,7 @@ end
 
 local function finishPickPhase(token: number)
 	if token ~= roundToken then return end
+	if uiController and type(uiController.IsTutorial) == "function" and uiController.IsTutorial() then return end
 	gridActive = false
 	introFinished = false
 	if focusState == "Browsing" then transitionFocusState("Locked") end
@@ -1168,12 +1170,20 @@ local function runIntroAndPick(introEndsAt: number, pickEndsAt: number, token: n
 					UIAnimator.Pulse(grid)
 				end
 				currentPickEndsAt = pickEndsAt
+				if uiController and type(uiController.IsTutorial) == "function" and uiController.IsTutorial() then
+					if timerLabel and timerLabel:IsA("GuiObject") then timerLabel.Visible = false end
+					return
+				end
 				uiController.StartTimer(timerLabel, pickEndsAt, {
 					Pulse = true,
 					OnDone = function() finishPickPhase(token) end,
 				})
 			end,
 		})
+		if uiController and type(uiController.IsTutorial) == "function" and uiController.IsTutorial()
+			and timerLabel and timerLabel:IsA("GuiObject") then
+			timerLabel.Visible = false
+		end
 	end
 end
 
@@ -1442,8 +1452,15 @@ function RoundUI.OnRoundStart(payload: {[string]: any})
 	if lockButtonOriginalText then setLockButtonText(lockButtonOriginalText) end
 	hideSkipPractice()
 
-	local roundLabel = if payload.isPractice == true then "PRACTICE" else string.format("Round %d/%d", tonumber(payload.round) or 0, tonumber(payload.totalRounds) or Config.Game.TotalRounds)
+	local isTutorial = uiController and type(uiController.IsTutorial) == "function" and uiController.IsTutorial()
+	local roundLabel = if isTutorial then Config.Tutorial.Text.RoundLabel
+		elseif payload.isPractice == true then "PRACTICE"
+		else string.format("Round %d/%d", tonumber(payload.round) or 0, tonumber(payload.totalRounds) or Config.Game.TotalRounds)
 	setText({ "RoundLabel" }, roundLabel, true)
+	if isTutorial then
+		local timerLabel = findNamed(gui, { "TimerLabel", "MatchTimer", "CountdownLabel" })
+		if timerLabel and timerLabel:IsA("GuiObject") then timerLabel.Visible = false end
+	end
 	local practiceBanner = findNamed(gui, { "PracticeBanner" })
 	if practiceBanner and practiceBanner:IsA("GuiObject") then
 		practiceBanner.Visible = payload.isPractice == true
@@ -1539,7 +1556,10 @@ function RoundUI.OnRuleOptions(payload: {[string]: any})
 	if panel and panel:IsA("GuiObject") then panel.Visible = true end
 	populateLockedCard(payload.lockedCard)
 	populateOptions(payload.options)
-	if type(payload.endsAt) == "number" and uiController and type(uiController.StartTimer) == "function" then
+	if uiController and type(uiController.IsTutorial) == "function" and uiController.IsTutorial() then
+		local timerLabel = findNamed(gui, { "TimerLabel", "MatchTimer", "CountdownLabel" })
+		if timerLabel and timerLabel:IsA("GuiObject") then timerLabel.Visible = false end
+	elseif type(payload.endsAt) == "number" and uiController and type(uiController.StartTimer) == "function" then
 		local timerLabel = findNamed(gui, { "TimerLabel", "MatchTimer", "CountdownLabel" })
 		if timerLabel then trackAnimation(timerLabel) end
 		uiController.StartTimer(timerLabel, payload.endsAt, { Pulse = true })
