@@ -202,6 +202,33 @@ Config.UI = {
 		PodiumScreen = "Pop",
 		Toast = "SlideDown",
 		SkipPracticeButton = "Pop",
+		TutorialPrompt = "Pop",
+		TutorialConfirm = "Pop",
+		TutorialCoach = "SlideUp",
+	},
+}
+
+Config.Tutorial = {
+	Enabled = true,
+	JoinCountdown = 5,
+	StartDelay = 1,
+	PauseCountdownOnConfirm = false,
+	ArenaName = "Arena_0",
+	BotCount = 4,
+	IntroSeconds = 6,
+	NoTimeout = 3600,
+	FadeTime = 0.5,
+	ShowAvatar = true,
+	Text = {
+		JoinTitle = "Joining tutorial in {s}s",
+		JoinSub = "Learn how to play in about a minute.",
+		Cancel = "CANCEL",
+		ConfirmQuestion = "Skip the tutorial?",
+		ConfirmBody = "You can still learn as you play.",
+		Yes = "YES, SKIP",
+		No = "NO, KEEP IT",
+		Skipped = "Tutorial skipped",
+		RoundLabel = "TUTORIAL",
 	},
 }
 

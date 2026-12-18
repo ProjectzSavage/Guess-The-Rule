@@ -1,5 +1,3 @@
---!strict
-
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local Config = require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("Config"))
@@ -16,7 +14,6 @@ local PodiumUI = {}
 local gui: ScreenGui? = nil
 local uiController: any = nil
 local soundController: any = nil
-local remotes: {[string]: RemoteEvent} = {}
 local connections: {RBXScriptConnection} = {}
 local rowClones: {GuiObject} = {}
 local confettiParticles: {GuiObject} = {}
@@ -337,13 +334,12 @@ end
 
 local function choose(choice: string)
 	if choiceSent or (choice == "Again" and not canPlayAgain) then return end
-	local remote = remotes.PlayAgainChoice
-	if not remote then
-		warn(string.format("%s: PlayAgainChoice remote is unavailable", Config.Game.DisplayName))
+	if not uiController or type(uiController.Send) ~= "function" then
+		warn(string.format("%s: UIController.Send is unavailable for PlayAgainChoice", Config.Game.DisplayName))
 		return
 	end
 	choiceSent = true
-	remote:FireServer({ choice = choice })
+	uiController.Send("PlayAgainChoice", { choice = choice })
 	local chosenNames = if choice == "Again" then { "PlayAgainButton", "AgainButton" } else { "LeaveButton", "PlayAgainLeaveButton", "PodiumLeaveButton", "LeaveMatchButton" }
 	local chosen = findPodiumElement(chosenNames)
 	if chosen and chosen:IsA("TextButton") then
@@ -375,10 +371,6 @@ end
 function PodiumUI.SetDependencies(uiControllerModule: any, soundControllerModule: any)
 	uiController = uiControllerModule
 	soundController = soundControllerModule
-end
-
-function PodiumUI.SetRemotes(remoteMap: {[string]: RemoteEvent})
-	remotes = remoteMap
 end
 
 function PodiumUI.SetUIAnimator(animator: any)

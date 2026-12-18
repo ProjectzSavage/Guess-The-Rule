@@ -16,7 +16,6 @@ local gui: ScreenGui? = nil
 local cardView: any = nil
 local uiController: any = nil
 local soundController: any = nil
-local remotes: {[string]: RemoteEvent} = {}
 local connections: {RBXScriptConnection} = {}
 local cardConnections: {RBXScriptConnection} = {}
 local optionConnections: {RBXScriptConnection} = {}
@@ -670,9 +669,8 @@ end
 sendLockCard = function(isAutomatic: boolean): boolean
 	if not selectedCardId or locked or lockPending then return false end
 	if focusReferencesAvailable() and focusState ~= "Focused" then return false end
-	local remote = remotes.LockCard
-	if not remote then
-		warn(string.format("%s: LockCard remote is unavailable", Config.Game.DisplayName))
+	if not uiController or type(uiController.Send) ~= "function" then
+		warn(string.format("%s: UIController.Send is unavailable for LockCard", Config.Game.DisplayName))
 		return false
 	end
 	lockPending = true
@@ -683,7 +681,7 @@ sendLockCard = function(isAutomatic: boolean): boolean
 	setLockButtonText("LOCKING…")
 	setFocusControlsVisible(false, false)
 	if isAutomatic then setText({ "PickStatusLabel" }, "Locking your selected card…", true) end
-	remote:FireServer({ cardId = selectedCardId })
+	uiController.Send("LockCard", { cardId = selectedCardId })
 	return true
 end
 
@@ -1051,15 +1049,14 @@ end
 
 local function submitRule(optionId: string)
 	if ruleSubmitted or rulePending or type(optionId) ~= "string" then return end
-	local remote = remotes.SubmitRule
-	if not remote then
-		warn(string.format("%s: SubmitRule remote is unavailable", Config.Game.DisplayName))
+	if not uiController or type(uiController.Send) ~= "function" then
+		warn(string.format("%s: UIController.Send is unavailable for SubmitRule", Config.Game.DisplayName))
 		return
 	end
 	selectedOptionId = optionId
 	rulePending = true
 	updateOptionSelection()
-	remote:FireServer({ optionId = optionId })
+	uiController.Send("SubmitRule", { optionId = optionId })
 end
 
 local function populateOptions(options: any)
@@ -1190,10 +1187,6 @@ function RoundUI.SetDependencies(cardViewModule: any, uiControllerModule: any, s
 	if uiController and type(uiController.RegisterPodiumCleanup) == "function" then
 		uiController.RegisterPodiumCleanup("RoundUI", function() RoundUI.OnPodiumShow() end)
 	end
-end
-
-function RoundUI.SetRemotes(remoteMap: {[string]: RemoteEvent})
-	remotes = remoteMap
 end
 
 function RoundUI.SetUIAnimator(animator: any)

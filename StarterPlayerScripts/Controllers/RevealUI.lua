@@ -14,7 +14,6 @@ local RevealUI = {}
 local gui: ScreenGui? = nil
 local uiController: any = nil
 local soundController: any = nil
-local remotes: {[string]: RemoteEvent} = {}
 local connections: {RBXScriptConnection} = {}
 local resultRows: {GuiObject} = {}
 local animatedTargets: {Instance} = {}
@@ -29,7 +28,6 @@ local currentIsPractice = false
 local closeSkipButton: (() -> ())? = nil
 local growTransitionToken = 0
 local growTransitionThread: thread? = nil
-local podiumRemoteConnection: RBXScriptConnection? = nil
 
 local function findNamed(root: Instance?, names: {string}): Instance?
 	if not root then return nil end
@@ -396,16 +394,15 @@ end
 
 local function sendSkipPractice(button: GuiButton)
 	if skipSent or not currentIsPractice then return end
-	local remote = remotes.SkipPractice
-	if not remote then
-		warn(string.format("%s: SkipPractice remote is unavailable", Config.Game.DisplayName))
+	if not uiController or type(uiController.Send) ~= "function" then
+		warn(string.format("%s: UIController.Send is unavailable for SkipPractice", Config.Game.DisplayName))
 		return
 	end
 	skipSent = true
 	if button:IsA("TextButton") then button.Text = "Waiting…" end
 	button.Active = false
 	button.AutoButtonColor = false
-	remote:FireServer()
+	uiController.Send("SkipPractice")
 	UIAnimator.Close(button)
 end
 
@@ -435,20 +432,6 @@ function RevealUI.SetDependencies(uiControllerModule: any, soundControllerModule
 	soundController = soundControllerModule
 	if uiController and type(uiController.RegisterPodiumCleanup) == "function" then
 		uiController.RegisterPodiumCleanup("RevealUI", function() RevealUI.OnPodiumShow() end)
-	end
-end
-
-function RevealUI.SetRemotes(remoteMap: {[string]: RemoteEvent})
-	if podiumRemoteConnection then
-		podiumRemoteConnection:Disconnect()
-		podiumRemoteConnection = nil
-	end
-	remotes = remoteMap
-	local podiumRemote = remotes.PodiumShow
-	if podiumRemote and podiumRemote:IsA("RemoteEvent") then
-		podiumRemoteConnection = podiumRemote.OnClientEvent:Connect(function()
-			cancelGrowTransition()
-		end)
 	end
 end
 
@@ -577,10 +560,6 @@ function RevealUI.Destroy()
 	legendaryLoopToken += 1
 	for _, connection in ipairs(connections) do connection:Disconnect() end
 	table.clear(connections)
-	if podiumRemoteConnection then
-		podiumRemoteConnection:Disconnect()
-		podiumRemoteConnection = nil
-	end
 	clearRevealScreen()
 	gui = nil
 end

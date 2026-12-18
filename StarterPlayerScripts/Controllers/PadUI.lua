@@ -1,5 +1,3 @@
---!strict
-
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local Shared = ReplicatedStorage:WaitForChild("Shared")
@@ -17,7 +15,6 @@ local PadUI = {}
 
 local gui: ScreenGui? = nil
 local uiController: any = nil
-local remotes: {[string]: RemoteEvent} = {}
 local connections: {RBXScriptConnection} = {}
 local botCount = Config.Bots.DefaultBots
 local minBots = Config.Bots.MinBots
@@ -120,12 +117,11 @@ local function hideScreen(name: string)
 end
 
 local function sendLeavePad()
-	local remote = remotes.LeavePad
-	if not remote then
-		warn(string.format("%s: LeavePad remote is unavailable", Config.Game.DisplayName))
-		return
+	if uiController and type(uiController.Send) == "function" then
+		uiController.Send("LeavePad")
+	else
+		warn(string.format("%s: UIController.Send is unavailable for LeavePad", Config.Game.DisplayName))
 	end
-	remote:FireServer()
 end
 
 local function updateBotLabels(animate: boolean?)
@@ -277,9 +273,8 @@ local function bindControls()
 	if startButton then
 		table.insert(connections, startButton.Activated:Connect(function()
 			if startPending or matchActive then return end
-			local remote = remotes.StartBotMatch
-			if not remote then
-				warn(string.format("%s: StartBotMatch remote is unavailable", Config.Game.DisplayName))
+			if not uiController or type(uiController.Send) ~= "function" then
+				warn(string.format("%s: UIController.Send is unavailable for StartBotMatch", Config.Game.DisplayName))
 				return
 			end
 			startPending = true
@@ -287,7 +282,7 @@ local function bindControls()
 			UIAnimator.Pulse(startButton)
 			startButton:SetAttribute("RequestPending", true)
 			setButtonEnabled(startButton, false)
-			remote:FireServer({ botCount = botCount })
+			uiController.Send("StartBotMatch", { botCount = botCount })
 		end))
 		startButton:SetAttribute("RequestPending", false)
 	end
@@ -299,10 +294,6 @@ end
 
 function PadUI.SetUIController(controller: any)
 	uiController = controller
-end
-
-function PadUI.SetRemotes(remoteMap: {[string]: RemoteEvent})
-	remotes = remoteMap
 end
 
 function PadUI.Init(screenGui: ScreenGui)

@@ -2,6 +2,7 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local Shared = ReplicatedStorage:WaitForChild("Shared")
 local Config = require(Shared:WaitForChild("Config"))
+local Remotes = require(Shared:WaitForChild("Remotes"))
 
 local UIController = {}
 
@@ -14,6 +15,15 @@ local activeTimers: {[Instance]: any} = setmetatable({}, { __mode = "k" })
 local podiumCleanupHandlers: {[string]: () -> ()} = {}
 local toastToken = 0
 local localParticipantId: string? = nil
+local currentTutorialMode = false
+local tutorialSink: ((string, any) -> ())? = nil
+local tutorialAbort: (() -> ())? = nil
+local listenersByRemote: {[string]: {any}} = {}
+local remoteConnections: {[string]: RBXScriptConnection} = {}
+local remoteCache: {[string]: RemoteEvent} = {}
+local remoteLookupAttempted: {[string]: boolean} = {}
+local remoteNames: {[string]: boolean} = {}
+for _, name in ipairs(Config.RemoteList) do remoteNames[name] = true end
 
 local stateFrames: {[string]: {string}} = {
 	Lobby = {},
@@ -40,6 +50,140 @@ local function findFrame(name: string): GuiObject?
 	local object = gui and gui:FindFirstChild(name, true)
 	if object and object:IsA("GuiObject") then return object end
 	return nil
+end
+
+local function getRemote(remoteName: string): RemoteEvent?
+	if remoteCache[remoteName] then return remoteCache[remoteName] end
+	if remoteLookupAttempted[remoteName] then return nil end
+	remoteLookupAttempted[remoteName] = true
+	local ok, result = pcall(Remotes.Get, remoteName)
+	if ok and result and result:IsA("RemoteEvent") then
+		remoteCache[remoteName] = result
+		return result
+	end
+	warn(string.format("%s: remote %s is unavailable: %s", Config.Game.DisplayName, remoteName, tostring(result)))
+	return nil
+end
+
+local function dispatch(remoteName: string, payload: any, isReal: boolean, tutorialSafetyOnly: boolean?)
+	local listeners = listenersByRemote[remoteName]
+	if not listeners then return end
+	local snapshot = table.clone(listeners)
+	for _, listener in ipairs(snapshot) do
+		if listener.Connected and (not tutorialSafetyOnly or listener.TutorialSafety == true) then
+			local ok, failure = pcall(listener.Handler, payload, isReal)
+			if not ok then
+				warn(string.format("%s: handling %s listener failed: %s", Config.Game.DisplayName, remoteName, tostring(failure)))
+			end
+		end
+	end
+end
+
+local function handleRealEvent(remoteName: string, payload: any)
+	if currentTutorialMode then
+		if remoteName == "Notify" then
+			dispatch(remoteName, payload, true)
+			return
+		elseif remoteName == "MatchStarted" then
+			local abort = tutorialAbort
+			if abort then
+				local ok, failure = pcall(abort)
+				if not ok then warn(string.format("%s: tutorial abort failed: %s", Config.Game.DisplayName, tostring(failure))) end
+			end
+			if currentTutorialMode then UIController.SetTutorialMode(false) end
+			dispatch(remoteName, payload, true)
+			return
+		elseif remoteName == "PadStatus" or remoteName == "BotSetup" then
+			dispatch(remoteName, payload, true, true)
+			return
+		else
+			return
+		end
+	end
+	dispatch(remoteName, payload, true)
+end
+
+function UIController.Listen(remoteName: string, handler: (any, boolean) -> (), options: {[string]: any}?)
+	if type(remoteName) ~= "string" or not remoteNames[remoteName] or type(handler) ~= "function" then
+		warn(string.format("%s: invalid UIController.Listen request for %s", Config.Game.DisplayName, tostring(remoteName)))
+		return { Disconnect = function() end }
+	end
+	local listener = {
+		Handler = handler,
+		TutorialSafety = options ~= nil and options.TutorialSafety == true,
+		Connected = true,
+	}
+	local listeners = listenersByRemote[remoteName]
+	if not listeners then
+		listeners = {}
+		listenersByRemote[remoteName] = listeners
+	end
+	table.insert(listeners, listener)
+	if not remoteConnections[remoteName] then
+		local remote = getRemote(remoteName)
+		if remote then
+			remoteConnections[remoteName] = remote.OnClientEvent:Connect(function(payload)
+				handleRealEvent(remoteName, payload)
+			end)
+		end
+	end
+	local handle = {}
+	function handle:Disconnect()
+		if not listener.Connected then return end
+		listener.Connected = false
+		local current = listenersByRemote[remoteName]
+		if current then
+			local index = table.find(current, listener)
+			if index then table.remove(current, index) end
+			if #current == 0 then
+				listenersByRemote[remoteName] = nil
+				local connection = remoteConnections[remoteName]
+				if connection then connection:Disconnect() end
+				remoteConnections[remoteName] = nil
+			end
+		end
+	end
+	return handle
+end
+
+function UIController.Emit(remoteName: string, payload: any)
+	if type(remoteName) ~= "string" or not remoteNames[remoteName] then return end
+	dispatch(remoteName, payload, false)
+end
+
+function UIController.Send(remoteName: string, payload: any)
+	if type(remoteName) ~= "string" or not remoteNames[remoteName] then
+		warn(string.format("%s: invalid UIController.Send request for %s", Config.Game.DisplayName, tostring(remoteName)))
+		return false
+	end
+	if currentTutorialMode then
+		if tutorialSink then
+			local ok, failure = pcall(tutorialSink, remoteName, payload)
+			if not ok then warn(string.format("%s: tutorial request %s failed: %s", Config.Game.DisplayName, remoteName, tostring(failure))) end
+		end
+		return true
+	end
+	local remote = getRemote(remoteName)
+	if not remote then return false end
+	local ok, failure = pcall(function()
+		if payload == nil then remote:FireServer() else remote:FireServer(payload) end
+	end)
+	if not ok then warn(string.format("%s: sending %s failed: %s", Config.Game.DisplayName, remoteName, tostring(failure))) end
+	return ok
+end
+
+function UIController.SetTutorialMode(on: boolean, sink: ((string, any) -> ())?, onAbort: (() -> ())?)
+	currentTutorialMode = on == true
+	tutorialSink = if currentTutorialMode then sink else nil
+	tutorialAbort = if currentTutorialMode then onAbort else nil
+end
+
+function UIController.IsTutorial(): boolean
+	return currentTutorialMode
+end
+
+function UIController.GetState(): string
+	return screenState
 end
 
 local function setText(names: {string}, text: string)
@@ -118,6 +262,10 @@ function UIController.StartTimer(label: Instance, endsAt: number, opts: {[string
 				lastSecond = second
 				local formatSuccess, formatted = pcall(formatter, second)
 				label.Text = if formatSuccess and type(formatted) == "string" then formatted else tostring(second)
+				if type(pulseOptions.OnTick) == "function" then
+					local tickOk, tickFailure = pcall(pulseOptions.OnTick, second)
+					if not tickOk then warn(string.format("%s: timer tick callback failed: %s", Config.Game.DisplayName, tostring(tickFailure))) end
+				end
 				local pulseConfig = Config.UI.TimerPulse
 				if pulseOptions.Pulse == true and pulseConfig and pulseConfig.Enabled == true
 					and second > 0 and second <= pulseConfig.LastSeconds and second ~= lastPulseSecond then

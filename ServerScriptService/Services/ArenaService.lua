@@ -1,8 +1,3 @@
--- SCRIPT NAME: ArenaService
--- SCRIPT TYPE: ModuleScript
--- EXACT LOCATION: ServerScriptService.Services.ArenaService
---!strict
-
 local Workspace = game:GetService("Workspace")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
@@ -21,6 +16,7 @@ local displayName = Config.Game.DisplayName
 local arenaByModel: {[Model]: ArenaData} = {}
 local arenaFolder: Folder? = nil
 local initialized = false
+local tutorialArenaWarned = false
 local workspaceAddedConnection: RBXScriptConnection? = nil
 local workspaceRemovedConnection: RBXScriptConnection? = nil
 local folderAddedConnection: RBXScriptConnection? = nil
@@ -102,6 +98,14 @@ end
 
 local function registerArena(instance: Instance)
 	if not instance:IsA("Model") or arenaByModel[instance] then
+		return
+	end
+	local tutorialArenaName = Config.Tutorial and Config.Tutorial.ArenaName
+	if type(tutorialArenaName) == "string" and instance.Name == tutorialArenaName then
+		if not tutorialArenaWarned then
+			tutorialArenaWarned = true
+			warnArena(string.format("ignoring %s under Workspace.Arenas; tutorial arenas must remain outside the arena pool", tutorialArenaName))
+		end
 		return
 	end
 
