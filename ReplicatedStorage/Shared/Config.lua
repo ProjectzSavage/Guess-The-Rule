@@ -57,6 +57,11 @@ Config.UI = {
 		ExamplesDim = 1,
 		MaxHeightFraction = 0.62,
 		Padding = 0.04,
+		Gap = 12,
+		Easing = "Quint",
+		Dim = 0.35,
+		PopDelay = 0.12,
+		MinCardSize = 120,
 	},
 	TimerPulse = {
 		Enabled = true,

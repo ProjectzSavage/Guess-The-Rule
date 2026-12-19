@@ -19,6 +19,7 @@ local localParticipantId: string? = nil
 local rowsById: {[string]: GuiObject} = {}
 local detachedLayout: UIListLayout? = nil
 local layoutParent: Instance? = nil
+local gridLayout: UIGridLayout? = nil
 local renderToken = 0
 
 local function findNamed(root: Instance?, names: {string}): Instance?
@@ -138,6 +139,7 @@ function ScoreboardUI.Init(screenGui: ScreenGui)
 	rowTemplate = nil
 	detachedLayout = nil
 	layoutParent = nil
+	gridLayout = nil
 	gui = screenGui
 	local matchHudCandidate = findNamed(gui, { "MatchHUD" })
 	if matchHudCandidate and matchHudCandidate:IsA("GuiObject") then matchHUD = matchHudCandidate end
@@ -155,12 +157,17 @@ function ScoreboardUI.Init(screenGui: ScreenGui)
 	end
 	local title = setText(screenGui, { "ScoreboardTitle", "ScoreListTitle" }, string.format("%s — STANDINGS", Config.Game.DisplayName))
 	if title then UIAnimator.FadeText(title, title.Text) end
-	detachedLayout = scoreList:FindFirstChildWhichIsA("UIListLayout")
-	if detachedLayout then
-		layoutParent = detachedLayout.Parent
-		detachedLayout.Parent = nil
+	gridLayout = scoreList:FindFirstChildWhichIsA("UIGridLayout")
+	if gridLayout then
+		gridLayout.SortOrder = Enum.SortOrder.LayoutOrder
 	else
-		warn(string.format("%s: ScoreList has no UIListLayout; rows will still be placed manually", Config.Game.DisplayName))
+		detachedLayout = scoreList:FindFirstChildWhichIsA("UIListLayout")
+		if detachedLayout then
+			layoutParent = detachedLayout.Parent
+			detachedLayout.Parent = nil
+		else
+			warn(string.format("%s: ScoreList has no UIGridLayout or UIListLayout; rows will be placed manually", Config.Game.DisplayName))
+		end
 	end
 end
 
@@ -210,8 +217,9 @@ function ScoreboardUI.OnScoreUpdate(payload: {[string]: any})
 			row = rowTemplate:Clone()
 			row.Name = "ScoreRow_" .. entry.id
 			row.Visible = true
+			row.LayoutOrder = index
 			row.Parent = scoreList
-			row.Position = targetPosition(index, row)
+			if not gridLayout then row.Position = targetPosition(index, row) end
 			rowsById[entry.id] = row
 			table.insert(newRows, row)
 		else
@@ -220,10 +228,10 @@ function ScoreboardUI.OnScoreUpdate(payload: {[string]: any})
 		local scoreLabel, oldScore = updateRow(row, entry, index)
 		local score = tonumber(entry.score) or 0
 		local destination = targetPosition(index, row)
-		if animate and not isNew and oldPosition and oldPosition ~= destination then
+		if animate and not gridLayout and not isNew and oldPosition and oldPosition ~= destination then
 			table.insert(movingRows, row)
 			positionTargets[row] = { From = oldPosition, To = destination }
-		else
+		elseif not gridLayout then
 			row.Position = destination
 		end
 		if animate and scoreLabel and score > oldScore then

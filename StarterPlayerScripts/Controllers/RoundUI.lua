@@ -1,6 +1,7 @@
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
+local TweenService = game:GetService("TweenService")
 
 local Config = require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("Config"))
 local NOOP_ANIMATION: (...any) -> any = function(...: any): any
@@ -49,7 +50,6 @@ local gridContainer: GuiObject? = nil
 local lockInButton: GuiButton? = nil
 local lockButtonLabel: Instance? = nil
 local focusLayer: GuiObject? = nil
-local focusSlot: GuiObject? = nil
 local returnButton: GuiButton? = nil
 local focusHint: GuiObject? = nil
 local examplesPanel: GuiObject? = nil
@@ -70,10 +70,13 @@ local cachedGridPayload: {any} = {}
 local gridViewById: {[string]: any} = {}
 local gridDtoById: {[string]: {[string]: any}} = {}
 local focusClone: any = nil
-local focusConnections: {RBXScriptConnection} = {}
+local focusDim: Frame? = nil
+local focusTweens: {Tween} = {}
+local focusThreads: {thread} = {}
+local focusControlDesign: {[GuiObject]: any} = {}
+local focusHintTargetPosition: UDim2? = nil
+local returnButtonTargetPosition: UDim2? = nil
 local focusScrollSnapshot: any = nil
-local focusSlotConstraint: UIAspectRatioConstraint? = nil
-local focusSlotConstraintCreated = false
 local warnedGuiObjects: {[string]: boolean} = {}
 local focusCard: ((any, {[string]: any}) -> ())? = nil
 local returnFocusedCard: (() -> ())? = nil
@@ -81,6 +84,8 @@ local clearFocus: (() -> ())? = nil
 local failFocusToSelection: (() -> ())? = nil
 local sendLockCard: ((boolean) -> boolean)? = nil
 local cardGui: (any) -> GuiObject?
+local debugCardFocus: (string) -> ()
+local setInteractable: (GuiObject, boolean) -> ()
 
 local function findNamed(root: Instance?, names: {string}): Instance?
 	if not root then return nil end
@@ -203,16 +208,40 @@ local function resolveFocusReferences(root: ScreenGui)
 	lockInButton = if lockCandidate and lockCandidate:IsA("GuiButton") then lockCandidate else nil
 	if not lockInButton then warnMissingGui("RoundScreen.LockInButton", roundScreen) end
 	lockButtonLabel = if lockInButton then findTextTarget(lockInButton) else nil
-	focusLayer = resolveGuiObject(roundScreen, "FocusLayer", "RoundScreen.FocusLayer")
-	if focusLayer and (focusLayer:FindFirstChildWhichIsA("UIListLayout") or focusLayer:FindFirstChildWhichIsA("UIGridLayout") or focusLayer:FindFirstChildWhichIsA("UIPageLayout")) then
-		warnMissingGui("RoundScreen.FocusLayer (must not contain a UI layout)", roundScreen)
-		focusLayer = nil
+	local focusCandidate = roundScreen and roundScreen:FindFirstChild("FocusLayer")
+	focusLayer = if focusCandidate and focusCandidate:IsA("GuiObject") then focusCandidate else nil
+	if not focusLayer then
+		warnMissingGui("RoundScreen.FocusLayer (direct child)", roundScreen)
+	else
+		local unsupported = false
+		for _, child in ipairs(focusLayer:GetChildren()) do
+			if child:IsA("UIListLayout") or child:IsA("UIGridLayout") or child:IsA("UIPageLayout") or child:IsA("UIPadding") or child:IsA("UIScale") then
+				unsupported = true
+				break
+			end
+		end
+		local ancestor: Instance? = focusLayer
+		while ancestor and ancestor ~= roundScreen.Parent do
+			if ancestor:IsA("GuiObject") then
+				local scale = ancestor:FindFirstChildWhichIsA("UIScale")
+				if scale and math.abs(scale.Scale - 1) > 0.001 then unsupported = true; break end
+				if ancestor ~= roundScreen and ancestor:FindFirstChildWhichIsA("UIPadding") then unsupported = true; break end
+			end
+			ancestor = ancestor.Parent
+		end
+		if unsupported then
+			warnMissingGui("RoundScreen.FocusLayer (must be direct with no affecting layout/padding/UIScale)", roundScreen)
+			focusLayer = nil
+		end
 	end
-	focusSlot = resolveGuiObject(focusLayer, "FocusSlot", "RoundScreen.FocusLayer.FocusSlot")
-	local returnCandidate = resolveChild(focusLayer, "ReturnButton")
+	local returnCandidate = focusLayer and focusLayer:FindFirstChild("ReturnButton")
 	returnButton = if returnCandidate and returnCandidate:IsA("GuiButton") then returnCandidate else nil
-	if not returnButton then warnMissingGui("RoundScreen.FocusLayer.ReturnButton", focusLayer) end
-	focusHint = resolveGuiObject(focusLayer, "FocusHint", "RoundScreen.FocusLayer.FocusHint")
+	if not returnButton then warnMissingGui("RoundScreen.FocusLayer.ReturnButton (direct child)", focusLayer) end
+	if returnButton and returnButton.Parent ~= focusLayer then returnButton = nil end
+	local hintCandidate = focusLayer and focusLayer:FindFirstChild("FocusHint")
+	focusHint = if hintCandidate and hintCandidate:IsA("GuiObject") then hintCandidate else nil
+	if focusHint and focusHint.Parent ~= focusLayer then focusHint = nil end
+	if not focusHint then warnMissingGui("RoundScreen.FocusLayer.FocusHint (direct child)", focusLayer) end
 	focusHintTextObject = if focusHint then findTextTarget(focusHint) else nil
 	if focusHint and not focusHintTextObject then
 		warnMissingGui("RoundScreen.FocusLayer.FocusHint text", focusHint)
@@ -245,7 +274,6 @@ local function resolveFocusReferences(root: ScreenGui)
 		and gridContainer ~= nil
 		and lockInButton ~= nil
 		and focusLayer ~= nil
-		and focusSlot ~= nil
 		and returnButton ~= nil
 		and focusHint ~= nil
 end
@@ -257,10 +285,9 @@ local function focusReferencesAvailable(): boolean
 		and gridPanel ~= nil and gridPanel.Parent ~= nil
 		and gridContainer ~= nil and gridContainer.Parent ~= nil
 		and lockInButton ~= nil and lockInButton.Parent ~= nil
-		and focusLayer ~= nil and focusLayer.Parent ~= nil
-		and focusSlot ~= nil and focusSlot.Parent ~= nil
-			and returnButton ~= nil and returnButton.Parent ~= nil
-			and focusHint ~= nil and focusHint.Parent ~= nil
+		and focusLayer ~= nil and focusLayer.Parent == roundScreen
+		and returnButton ~= nil and returnButton.Parent == focusLayer
+		and focusHint ~= nil and focusHint.Parent == focusLayer
 			and focusHintTextObject ~= nil and focusHintTextObject.Parent ~= nil
 end
 
@@ -272,57 +299,297 @@ local function setFocusHint(text: string)
 	end
 end
 
-local function focusRect(target: GuiObject, anchor: Vector2): {[string]: any}
+local function ToLayer(rect: {pos: Vector2, size: Vector2}): {center: Vector2, size: Vector2}
 	local layer = focusLayer
-	if not layer then return {} end
-	local size = target.AbsoluteSize
-	local relative = target.AbsolutePosition - layer.AbsolutePosition
+	if not layer then return { center = Vector2.zero, size = Vector2.zero } end
 	return {
-		AnchorPoint = anchor,
-		Position = UDim2.fromOffset(relative.X + size.X * anchor.X, relative.Y + size.Y * anchor.Y),
-		Size = UDim2.fromOffset(size.X, size.Y),
+		center = rect.pos + rect.size * 0.5 - layer.AbsolutePosition,
+		size = rect.size,
 	}
 end
 
-local function configureFocusLayout(original: GuiObject): boolean
-	local layer = focusLayer
-	local slot = focusSlot
-	if not layer or not slot then return false end
-	local layerSize = layer.AbsoluteSize
-	local originalSize = original.AbsoluteSize
-	if layerSize.X <= 0 or layerSize.Y <= 0 or originalSize.X <= 0 or originalSize.Y <= 0 then return false end
-	local aspect = originalSize.X / originalSize.Y
-	if aspect <= 0 then return false end
-	local padding = math.clamp(Config.UI.Focus.Padding, 0, 0.2)
-	local maxHeight = layerSize.Y * math.clamp(Config.UI.Focus.MaxHeightFraction, 0.1, 0.8)
-	local maxWidth = layerSize.X * (1 - padding * 2)
-	local height = math.min(maxHeight, maxWidth / aspect)
-	local width = height * aspect
-	if height <= 0 or width <= 0 then return false end
+local function focusEasingStyle(): Enum.EasingStyle
+	local ok, style = pcall(function()
+		return Enum.EasingStyle[Config.UI.Focus.Easing]
+	end)
+	return if ok and typeof(style) == "EnumItem" then style else Enum.EasingStyle.Quint
+end
 
-	local constraint = slot:FindFirstChildWhichIsA("UIAspectRatioConstraint")
-	focusSlotConstraintCreated = constraint == nil
-	if not constraint then
-		constraint = Instance.new("UIAspectRatioConstraint")
-		constraint.Name = "FocusAspectRatio"
-		constraint.Parent = slot
+local function removeFocusTween(tween: Tween)
+	local index = table.find(focusTweens, tween)
+	if index then table.remove(focusTweens, index) end
+end
+
+local function removeFocusThread(threadToRemove: thread)
+	local index = table.find(focusThreads, threadToRemove)
+	if index then table.remove(focusThreads, index) end
+end
+
+local function cancelFocusAnimations()
+	local tweens = table.clone(focusTweens)
+	table.clear(focusTweens)
+	for _, tween in ipairs(tweens) do pcall(function() tween:Cancel() end) end
+	local threads = table.clone(focusThreads)
+	table.clear(focusThreads)
+	for _, thread in ipairs(threads) do pcall(task.cancel, thread) end
+end
+
+local function scheduleFocus(delaySeconds: number, token: number, callback: () -> ())
+	local thread: thread
+	thread = task.delay(math.max(0, delaySeconds), function()
+		removeFocusThread(thread)
+		if token ~= focusToken or not callback then return end
+		local ok, failure = pcall(callback)
+		if not ok then
+			debugCardFocus("scheduled focus callback failed: " .. tostring(failure))
+			if failFocusToSelection then failFocusToSelection() end
+		end
+	end)
+	table.insert(focusThreads, thread)
+	return thread
+end
+
+local function setFocusProperty(object: Instance, property: string, value: any)
+	pcall(function() (object :: any)[property] = value end)
+end
+
+local function createFocusTween(object: Instance, goals: {[string]: any}, duration: number, direction: Enum.EasingDirection, token: number, onDone: (() -> ())?): Tween?
+	if not object.Parent or token ~= focusToken then return nil end
+	local animate = Config.UI.Enabled == true and Config.UI.ReducedMotion ~= true and duration > 0
+	if not animate then
+		for property, value in pairs(goals) do setFocusProperty(object, property, value) end
+		if onDone then onDone() end
+		return nil
 	end
-	if constraint:GetAttribute("BaseAspectRatio") == nil then constraint:SetAttribute("BaseAspectRatio", constraint.AspectRatio) end
-	constraint.AspectRatio = aspect
-	constraint.DominantAxis = Enum.DominantAxis.Height
-	focusSlotConstraint = constraint
-	slot.AnchorPoint = Vector2.new(0.5, 0.5)
-	slot.Size = UDim2.fromOffset(width, height)
-	slot.Position = UDim2.fromOffset(layerSize.X * 0.5, layerSize.Y * 0.38)
-	if focusHint and focusHint.Parent then
-		focusHint.AnchorPoint = Vector2.new(0.5, 0.5)
-		focusHint.Position = UDim2.fromScale(0.5, 0.77)
+	local ok, tween = pcall(function()
+		return TweenService:Create(object, TweenInfo.new(duration, focusEasingStyle(), direction), goals)
+	end)
+	if not ok or not tween then
+		for property, value in pairs(goals) do setFocusProperty(object, property, value) end
+		if onDone then onDone() end
+		return nil
 	end
-	if returnButton and returnButton.Parent then
-		returnButton.AnchorPoint = Vector2.new(0.5, 0.5)
-		returnButton.Position = UDim2.fromScale(0.5, 0.91)
+	table.insert(focusTweens, tween)
+	tween.Completed:Once(function(playbackState)
+		removeFocusTween(tween)
+		if token ~= focusToken or playbackState ~= Enum.PlaybackState.Completed then return end
+		if onDone then onDone() end
+	end)
+	tween:Play()
+	return tween
+end
+
+local function getControlTransparency(object: Instance, property: string): number
+	local attributes = {
+		BackgroundTransparency = "BaseBackgroundTransparency",
+		TextTransparency = "BaseTextTransparency",
+		TextStrokeTransparency = "BaseTextStrokeTransparency",
+		ImageTransparency = "BaseImageTransparency",
+		Transparency = "BaseStrokeTransparency",
+	}
+	local attribute = attributes[property]
+	local saved = attribute and object:GetAttribute(attribute)
+	if type(saved) == "number" then return saved end
+	local root = if object:IsA("GuiObject") then object else object.Parent
+	local snapshot = root and root:IsA("GuiObject") and focusControlDesign[root]
+	local byObject = snapshot and snapshot.Transparency[object]
+	local value = byObject and byObject[property]
+	if type(value) == "number" then return value end
+	local ok, current = pcall(function() return (object :: any)[property] end)
+	return if ok and type(current) == "number" then current else 0
+end
+
+local function addTransparencyGoals(root: GuiObject, goalsByObject: {[Instance]: {[string]: any}}, hidden: boolean)
+	local objects: {Instance} = { root }
+	for _, descendant in ipairs(root:GetDescendants()) do table.insert(objects, descendant) end
+	for _, object in ipairs(objects) do
+		local properties: {string} = {}
+		if object:IsA("GuiObject") then table.insert(properties, "BackgroundTransparency") end
+		if object:IsA("TextLabel") or object:IsA("TextButton") or object:IsA("TextBox") then
+			table.insert(properties, "TextTransparency")
+			table.insert(properties, "TextStrokeTransparency")
+		end
+		if object:IsA("ImageLabel") or object:IsA("ImageButton") then table.insert(properties, "ImageTransparency") end
+		if object:IsA("UIStroke") then table.insert(properties, "Transparency") end
+		for _, property in ipairs(properties) do
+			local goals = goalsByObject[object]
+			if not goals then goals = {}; goalsByObject[object] = goals end
+			goals[property] = if hidden then 1 else getControlTransparency(object, property)
+		end
 	end
-	return true
+end
+
+local function captureFocusControl(root: GuiObject?)
+	if not root then return end
+	local snapshot: {[string]: any} = {
+		Position = root.Position,
+		AnchorPoint = root.AnchorPoint,
+		Size = root.Size,
+		Visible = root.Visible,
+		Active = root.Active,
+		ZIndexes = {},
+		Transparency = {},
+	}
+	pcall(function() snapshot.Interactable = root.Interactable end)
+	if root:IsA("GuiButton") then snapshot.AutoButtonColor = root.AutoButtonColor end
+	local objects: {Instance} = { root }
+	for _, descendant in ipairs(root:GetDescendants()) do table.insert(objects, descendant) end
+	for _, object in ipairs(objects) do
+		if object:IsA("GuiObject") then snapshot.ZIndexes[object] = object.ZIndex end
+		local properties: {string} = {}
+		if object:IsA("GuiObject") then table.insert(properties, "BackgroundTransparency") end
+		if object:IsA("TextLabel") or object:IsA("TextButton") or object:IsA("TextBox") then
+			table.insert(properties, "TextTransparency")
+			table.insert(properties, "TextStrokeTransparency")
+		end
+		if object:IsA("ImageLabel") or object:IsA("ImageButton") then table.insert(properties, "ImageTransparency") end
+		if object:IsA("UIStroke") then table.insert(properties, "Transparency") end
+		local values: {[string]: number} = {}
+		for _, property in ipairs(properties) do
+			local ok, value = pcall(function() return (object :: any)[property] end)
+			if ok and type(value) == "number" then values[property] = value end
+		end
+		if next(values) then snapshot.Transparency[object] = values end
+	end
+	focusControlDesign[root] = snapshot
+end
+
+local function applyControlTransparency(root: GuiObject?, hidden: boolean)
+	if not root then return end
+	local goals: {[Instance]: {[string]: any}} = {}
+	addTransparencyGoals(root, goals, hidden)
+	for object, properties in pairs(goals) do
+		for property, value in pairs(properties) do setFocusProperty(object, property, value) end
+	end
+end
+
+local function animateControl(root: GuiObject?, hidden: boolean, duration: number, token: number, targetPosition: UDim2?, onDone: (() -> ())?)
+	if not root or not root.Parent then if onDone then onDone() end; return end
+	local goalsByObject: {[Instance]: {[string]: any}} = {}
+	addTransparencyGoals(root, goalsByObject, hidden)
+	local rootGoals = goalsByObject[root]
+	if not rootGoals then rootGoals = {}; goalsByObject[root] = rootGoals end
+	if targetPosition then rootGoals.Position = targetPosition end
+	local keys = 0
+	local completed = 0
+	local function oneDone()
+		completed += 1
+		if completed >= keys and token == focusToken and onDone then onDone() end
+	end
+	for object, properties in pairs(goalsByObject) do
+		keys += 1
+		createFocusTween(object, properties, duration, Enum.EasingDirection.Out, token, oneDone)
+	end
+	if keys == 0 and onDone then onDone() end
+end
+
+local function snapControl(root: GuiObject?, visible: boolean, position: UDim2?)
+	if not root or not root.Parent then return end
+	if position then root.Position = position end
+	applyControlTransparency(root, not visible)
+	root.Visible = visible
+	root.Active = false
+	setInteractable(root, false)
+end
+
+local function controlStartPosition(position: UDim2): UDim2
+	return UDim2.fromOffset(position.X.Offset, position.Y.Offset + Config.UI.Focus.Gap)
+end
+
+local function setFocusLayerInput(enabled: boolean)
+	if not focusLayer then return end
+	focusLayer.Active = false
+	setInteractable(focusLayer, false)
+	if returnButton then
+		returnButton.Active = enabled and returnButton.Visible
+		setInteractable(returnButton, enabled and returnButton.Visible)
+	end
+	if focusHint then
+		focusHint.Active = false
+		setInteractable(focusHint, false)
+	end
+end
+
+local function hideFocusLayer()
+	if not focusLayer then return end
+	for _, descendant in ipairs(focusLayer:GetDescendants()) do
+		if descendant:IsA("GuiObject") then
+			descendant.Visible = false
+			descendant.Active = false
+			setInteractable(descendant, false)
+		end
+	end
+	focusLayer.Visible = false
+	focusLayer.Active = false
+	setInteractable(focusLayer, false)
+end
+
+local function setFocusControlsVisible(visible: boolean, animate: boolean?)
+	local token = focusToken
+	if visible then
+		if not focusHintTargetPosition or not returnButtonTargetPosition then
+			snapControl(focusHint, true, nil)
+			snapControl(returnButton, true, nil)
+			setFocusLayerInput(true)
+			return
+		end
+		local hintStart = controlStartPosition(focusHintTargetPosition)
+		local buttonStart = controlStartPosition(returnButtonTargetPosition)
+		if animate == true then
+			snapControl(focusHint, false, hintStart)
+			snapControl(returnButton, false, buttonStart)
+		else
+			snapControl(focusHint, true, focusHintTargetPosition)
+			snapControl(returnButton, true, returnButtonTargetPosition)
+		end
+		if returnButton then
+			returnButton.Active = false
+			setInteractable(returnButton, false)
+		end
+		if animate == true then
+			scheduleFocus(Config.UI.Focus.PopDelay, token, function()
+			if focusState ~= "Focused" and focusState ~= "Locked" then return end
+			if focusHint then focusHint.Visible = true end
+			if returnButton then returnButton.Visible = true end
+			animateControl(focusHint, false, 0.22, token, focusHintTargetPosition, nil)
+			animateControl(returnButton, false, 0.22, token, returnButtonTargetPosition, function()
+					if token == focusToken and focusState == "Focused" then
+						returnButton.Active = true
+						setInteractable(returnButton, true)
+						setFocusLayerInput(true)
+					end
+				end)
+				if lockInButton then setButtonEnabled(lockInButton, true) end
+			end)
+		else
+			if returnButton then
+				returnButton.Active = focusState == "Focused"
+				setInteractable(returnButton, focusState == "Focused")
+			end
+			setFocusLayerInput(focusState == "Focused")
+		end
+	else
+		if animate == true then
+			local hintPosition = focusHintTargetPosition and controlStartPosition(focusHintTargetPosition) or nil
+			local buttonPosition = returnButtonTargetPosition and controlStartPosition(returnButtonTargetPosition) or nil
+			animateControl(focusHint, true, 0.15, token, hintPosition, nil)
+			animateControl(returnButton, true, 0.15, token, buttonPosition, function()
+				if returnButton then returnButton.Visible = false end
+			end)
+		else
+			snapControl(focusHint, false, focusHintTargetPosition)
+			snapControl(returnButton, false, returnButtonTargetPosition)
+		end
+		setFocusLayerInput(false)
+		if returnButton then
+			returnButton.Active = false
+			setInteractable(returnButton, false)
+		end
+	end
+end
+
+local function focusScreenRect(object: GuiObject): {pos: Vector2, size: Vector2}
+	return { pos = object.AbsolutePosition, size = object.AbsoluteSize }
 end
 
 local function saveGridPresentation()
@@ -351,27 +618,28 @@ local function restoreGridPresentation()
 	focusScrollSnapshot = nil
 end
 
-local function restoreGridCards(animate: boolean, token: number?)
+local function restoreGridCards(animate: boolean, token: number?, excludedView: any?)
 	for index, view in ipairs(gridViews) do
 		local object = cardGui(view)
 		if object and object.Parent then
-			if type(view.RestoreGridState) == "function" then
-				view:RestoreGridState()
-			else
-				if UIAnimator.Cancel then UIAnimator.Cancel(object) end
-				if UIAnimator.RestoreDesign then UIAnimator.RestoreDesign(object) end
+			if view == excludedView then
 				object.Visible = true
-			end
-			if animate and type(view.SetScaleFactor) == "function" then
-				view:SetScaleFactor("Hide", 0, false)
-				local stagger = math.min((index - 1) * Config.UI.Focus.GridStep, Config.UI.Stagger.Max)
-				task.delay(stagger, function()
-					if token and token ~= focusToken then return end
-					if object.Parent then
-						local duration = math.max(0.01, Config.UI.Focus.ReturnTime - stagger)
-						view:SetScaleFactor("Hide", 1, true, duration)
-					end
-				end)
+				if UIAnimator.SetHidden then UIAnimator.SetHidden(object, true) end
+			else
+				if type(view.RestoreGridState) == "function" then
+					view:RestoreGridState()
+				else
+					if UIAnimator.Cancel then UIAnimator.Cancel(object) end
+					if UIAnimator.RestoreDesign then UIAnimator.RestoreDesign(object) end
+					object.Visible = true
+				end
+				if animate and type(view.SetScaleFactor) == "function" then
+					view:SetScaleFactor("Hide", 0, false)
+					local stagger = math.min((index - 1) * Config.UI.Focus.GridStep, Config.UI.Stagger.Max)
+					scheduleFocus(stagger, token or focusToken, function()
+						if object.Parent then view:SetScaleFactor("Hide", 1, true, math.max(0.01, Config.UI.Focus.ReturnTime - stagger)) end
+					end)
+				end
 			end
 		end
 	end
@@ -379,34 +647,40 @@ local function restoreGridCards(animate: boolean, token: number?)
 		if UIAnimator.RestoreDesign then UIAnimator.RestoreDesign(examplesPanel) end
 		examplesPanel.Visible = true
 		if animate then
-			UIAnimator.ScaleIn({ examplesPanel }, {
-				Step = 0,
-				Time = Config.UI.Focus.ReturnTime,
-				Scale = false,
-				Reset = true,
-			})
+			UIAnimator.ScaleIn({ examplesPanel }, { Step = 0, Time = Config.UI.Focus.ReturnTime, Scale = false, Reset = true })
 		end
 	end
 end
 
 local function restoreFocusGeometry()
-	if focusSlot and focusSlot.Parent and UIAnimator.RestoreDesign then UIAnimator.RestoreDesign(focusSlot) end
-	if focusSlotConstraint and focusSlotConstraint.Parent then
-		if focusSlotConstraintCreated then
-			focusSlotConstraint:Destroy()
-		else
-			focusSlotConstraint.AspectRatio = focusSlotConstraint:GetAttribute("BaseAspectRatio") or 1
+	if focusDim then focusDim:Destroy(); focusDim = nil end
+	for object, snapshot in pairs(focusControlDesign) do
+		if object.Parent then
+			if UIAnimator.Cancel then UIAnimator.Cancel(object) end
+			if UIAnimator.RestoreDesign then UIAnimator.RestoreDesign(object) end
+			object.Position = snapshot.Position
+			object.AnchorPoint = snapshot.AnchorPoint
+			object.Size = snapshot.Size
+			object.Active = snapshot.Active
+			if snapshot.Interactable ~= nil then setInteractable(object, snapshot.Interactable) end
+			if object:IsA("GuiButton") and snapshot.AutoButtonColor ~= nil then object.AutoButtonColor = snapshot.AutoButtonColor end
+			for descendant, zIndex in pairs(snapshot.ZIndexes) do
+				if descendant.Parent then descendant.ZIndex = zIndex end
+			end
+			object.Visible = snapshot.Visible
 		end
 	end
-	focusSlotConstraint = nil
-	focusSlotConstraintCreated = false
-	if focusHint and focusHint.Parent and UIAnimator.RestoreDesign then UIAnimator.RestoreDesign(focusHint) end
-	if returnButton and returnButton.Parent and UIAnimator.RestoreDesign then UIAnimator.RestoreDesign(returnButton) end
-	if lockInButton and lockInButton.Parent and UIAnimator.RestoreDesign then UIAnimator.RestoreDesign(lockInButton) end
+	if lockInButton and lockInButton.Parent then
+		if UIAnimator.Cancel then UIAnimator.Cancel(lockInButton) end
+		if UIAnimator.RestoreDesign then UIAnimator.RestoreDesign(lockInButton) end
+	end
+	focusHintTargetPosition = nil
+	returnButtonTargetPosition = nil
 end
 
 cardGui = function(view: any): GuiObject?
 	if not view then return nil end
+	if typeof(view) == "Instance" and view:IsA("GuiObject") then return view end
 	if type(view.GetGui) == "function" then
 		local result = view:GetGui()
 		return if result and result:IsA("GuiObject") then result else nil
@@ -415,11 +689,30 @@ cardGui = function(view: any): GuiObject?
 	return if result and result:IsA("GuiObject") then result else nil
 end
 
-local function debugCardFocus(message: string)
+debugCardFocus = function(message: string)
 	if Config.Debug.CardFocus == true then print(string.format("%s: [CardFocus] %s", Config.Game.DisplayName, message)) end
 end
 
-local function setInteractable(object: GuiObject, enabled: boolean)
+local function countFocusClones(): number
+	if not roundScreen then return 0 end
+	local count = 0
+	for _, object in ipairs(roundScreen:GetDescendants()) do
+		if object.Name == "FocusedCardClone" then count += 1 end
+	end
+	return count
+end
+
+local function debugFocusGeometry(stage: string, original: GuiObject?, stageRect: {pos: Vector2, size: Vector2}?, target: {center: Vector2, size: Vector2}?, clone: GuiObject?)
+	if Config.Debug.CardFocus ~= true then return end
+	local originalText = if original then string.format("pos=%s size=%s", tostring(original.AbsolutePosition), tostring(original.AbsoluteSize)) else "missing"
+	local layerText = if focusLayer then string.format("pos=%s size=%s", tostring(focusLayer.AbsolutePosition), tostring(focusLayer.AbsoluteSize)) else "missing"
+	local stageText = if stageRect then string.format("pos=%s size=%s", tostring(stageRect.pos), tostring(stageRect.size)) else "missing"
+	local targetText = if target then string.format("center=%s size=%s", tostring(target.center), tostring(target.size)) else "missing"
+	local cloneText = if clone then string.format("parent=%s anchor=%s pos=%s size=%s", clone.Parent and clone.Parent:GetFullName() or "nil", tostring(clone.AnchorPoint), tostring(clone.Position), tostring(clone.Size)) else "missing"
+	print(string.format("%s: [CardFocus:%s] original{%s} layer{%s} stage{%s} target{%s} clone{%s} clones=%d", Config.Game.DisplayName, stage, originalText, layerText, stageText, targetText, cloneText, countFocusClones()))
+end
+
+setInteractable = function(object: GuiObject, enabled: boolean)
 	pcall(function() object.Interactable = enabled end)
 end
 
@@ -465,142 +758,63 @@ local function IsGridInteractive(): boolean
 	return allowed
 end
 
-local function setFocusLayerInput(enabled: boolean)
-	if not focusLayer then return end
-	focusLayer.Active = false
-	setInteractable(focusLayer, enabled)
-	for _, descendant in ipairs(focusLayer:GetDescendants()) do
-		if descendant:IsA("GuiObject") then
-			local isReturnButton = enabled and returnButton ~= nil and descendant == returnButton
-			descendant.Active = isReturnButton
-			setInteractable(descendant, isReturnButton)
-		end
-	end
+local function attemptFocusCleanup(label: string, callback: () -> ())
+	local ok, failure = pcall(callback)
+	if not ok then debugCardFocus(label .. " cleanup failed: " .. tostring(failure)) end
+	return ok
 end
 
-local function hideFocusLayer()
-	if not focusLayer then return end
-	for _, descendant in ipairs(focusLayer:GetDescendants()) do
-		if descendant:IsA("GuiObject") then
-			descendant.Visible = false
-			descendant.Active = false
-			setInteractable(descendant, false)
-		end
+local function deterministicFocusRestore(clearSelection: boolean)
+	cancelFocusAnimations()
+	if focusClone then
+		local cloneObject = focusClone
+		local cloneGui = cardGui(cloneObject)
+		if cloneGui and UIAnimator.Clear then attemptFocusCleanup("clone animator", function() UIAnimator.Clear(cloneGui) end) end
+		if type(cloneObject.Destroy) == "function" then attemptFocusCleanup("clone destroy", function() cloneObject:Destroy() end)
+		elseif cloneGui and cloneGui.Parent then attemptFocusCleanup("clone gui destroy", function() cloneGui:Destroy() end) end
+		focusClone = nil
 	end
-	focusLayer.Visible = false
-	focusLayer.Active = false
-	setInteractable(focusLayer, false)
-end
-
-local function setFocusControlsVisible(visible: boolean, animate: boolean?)
-	local objects: {Instance} = {}
-	if returnButton and returnButton.Parent then table.insert(objects, returnButton) end
-	if focusHint and focusHint.Parent then table.insert(objects, focusHint) end
-	if visible then
-		setFocusLayerInput(true)
-		for _, object in ipairs(objects) do
-			if object.Parent then UIAnimator.Clear(object) end
-			if object:IsA("GuiObject") then object.Visible = true end
-			trackAnimation(object)
-		end
-		if returnButton then
-			returnButton.Active = true
-			returnButton.AutoButtonColor = true
-			UIAnimator.PopIn(returnButton)
-		end
-		if focusHint then UIAnimator.PopIn(focusHint) end
-	elseif animate and Config.UI.Enabled == true and #objects > 0 then
-		local token = focusToken
-		UIAnimator.ScaleOut(objects, { Step = 0, Time = Config.UI.Focus.ReturnTime }, function()
-			if token ~= focusToken then return end
-			for _, object in ipairs(objects) do
-				if object:IsA("GuiObject") then object.Visible = false end
-			end
-		end)
-	else
-		for _, object in ipairs(objects) do
-			if object.Parent then UIAnimator.Clear(object) end
-			if object:IsA("GuiObject") then object.Visible = false end
-		end
+	if focusDim then attemptFocusCleanup("dim destroy", function() focusDim:Destroy() end); focusDim = nil end
+	attemptFocusCleanup("grid presentation", restoreGridPresentation)
+	attemptFocusCleanup("grid cards", function() restoreGridCards(false) end)
+	attemptFocusCleanup("control geometry", restoreFocusGeometry)
+	attemptFocusCleanup("control visibility", function() setFocusControlsVisible(false, false) end)
+	attemptFocusCleanup("focus layer", hideFocusLayer)
+	if clearSelection then
+		focusedView = nil
+		selectedCardId = nil
+		attemptFocusCleanup("selected card label", restoreSelectedCardName)
 	end
-	if returnButton and returnButton.Parent and not visible then
-		returnButton.Active = false
-		setInteractable(returnButton, false)
-	end
-	if not visible then setFocusLayerInput(false) end
-end
-
-failFocusToSelection = function()
-	focusFallbackForRound = true
-	focusModeAvailable = false
-	focusToken += 1
 	focusBusy = false
 	focusArrivalComplete = false
 	pendingAutoLock = false
-	clearConnections(focusConnections)
-	if focusClone then
-		local cloneGui = cardGui(focusClone)
-		if cloneGui and cloneGui.Parent then
-			if UIAnimator.Cancel then UIAnimator.Cancel(cloneGui) end
-			if UIAnimator.Clear then UIAnimator.Clear(cloneGui) end
-		end
-		if type(focusClone.Destroy) == "function" then focusClone:Destroy() end
-		focusClone = nil
-	end
-	restoreGridPresentation()
-	restoreGridCards(false)
-	restoreFocusGeometry()
-	setFocusControlsVisible(false, false)
-	hideFocusLayer()
-	local selectedView = focusedView
-	for _, view in ipairs(gridViews) do
-		if cardGui(view) then
-			view:SetState("Normal")
-			view:SetSelected(view == selectedView)
-		end
-	end
+end
+
+failFocusToSelection = function()
+	local selected = selectedCardId
+	focusToken += 1
+	focusFallbackForRound = true
+	focusModeAvailable = false
+	deterministicFocusRestore(false)
 	focusedView = nil
-	if focusHintTextObject and focusHintTextObject.Parent and focusHintOriginalText ~= nil then
-		(focusHintTextObject :: any).Text = focusHintOriginalText
+	selectedCardId = selected
+	if selected then
+		for _, view in ipairs(gridViews) do view:SetSelected(view.CardId == selected) end
 	end
-	transitionFocusState(if locked then "Locked" elseif lockPending then "Locking" else "Browsing", focusedCardId)
+	if lockButtonOriginalText then setLockButtonText(lockButtonOriginalText) end
+	transitionFocusState(if locked then "Locked" elseif lockPending then "Locking" else "Browsing", nil)
 	setButtonEnabled(lockInButton, gridActive and selectedCardId ~= nil and not locked and not lockPending)
 end
 
 clearFocus = function()
 	focusToken += 1
-	focusBusy = false
-	focusArrivalComplete = false
-	pendingAutoLock = false
-	clearConnections(focusConnections)
-	if focusClone then
-		local cloneGui = cardGui(focusClone)
-		if cloneGui and cloneGui.Parent then
-			if UIAnimator.Cancel then UIAnimator.Cancel(cloneGui) end
-			if UIAnimator.Clear then UIAnimator.Clear(cloneGui) end
-		end
-		if type(focusClone.Destroy) == "function" then focusClone:Destroy() end
-		focusClone = nil
-	end
-	restoreGridPresentation()
-	restoreGridCards(false)
-	restoreFocusGeometry()
-	if examplesPanel and examplesPanel.Parent then UIAnimator.Clear(examplesPanel) end
-	if returnButton and returnButton.Parent then UIAnimator.Clear(returnButton) end
-	if focusHint and focusHint.Parent then UIAnimator.Clear(focusHint) end
-	setFocusControlsVisible(false, false)
-	hideFocusLayer()
-	focusedView = nil
-	selectedCardId = nil
-	restoreSelectedCardName()
-	if focusHintTextObject and focusHintTextObject.Parent and focusHintOriginalText ~= nil then
-		(focusHintTextObject :: any).Text = focusHintOriginalText
-	end
+	deterministicFocusRestore(true)
 	if lockButtonOriginalText then setLockButtonText(lockButtonOriginalText) end
-	transitionFocusState("Browsing")
+	transitionFocusState("Browsing", nil)
 	lockPending = false
 	clearGridPointerStates()
 end
+
 
 local function cancelTimer()
 	if uiController and type(uiController.StopTimer) == "function" then uiController.StopTimer() end
@@ -857,34 +1071,79 @@ local function legacySelectCard(view: any, dto: {[string]: any})
 	end
 end
 
-local function snapFocusClone()
-	if not focusClone or not focusSlot or not focusLayer then return end
-	local object = cardGui(focusClone)
-	if not object then return end
-	local target = focusRect(focusSlot, focusSlot.AnchorPoint)
-	object.AnchorPoint = target.AnchorPoint
-	object.Position = target.Position
-	object.Size = target.Size
+local function layoutFocusStack(original: GuiObject): any
+	if not focusLayer or not gridPanel then return nil end
+	local stageTop = gridPanel.AbsolutePosition.Y
+	local stageBottom = stageTop + gridPanel.AbsoluteSize.Y
+	local title = findNamed(roundScreen, { "MatchTitle", "RoundTitle", "RoundLabel", "PhaseLabel", "Title" })
+	if title and title:IsA("GuiObject") and title.Visible then
+		local titleBottom = title.AbsolutePosition.Y + title.AbsoluteSize.Y
+		if titleBottom > stageTop and title.AbsolutePosition.Y < stageBottom then stageTop = titleBottom + Config.UI.Focus.Gap end
+	end
+	local stageRect = {
+		pos = Vector2.new(gridPanel.AbsolutePosition.X, stageTop),
+		size = Vector2.new(gridPanel.AbsoluteSize.X, math.max(0, stageBottom - stageTop)),
+	}
+	local hintHeight = math.max(focusHint and focusHint.AbsoluteSize.Y or 0, 28)
+	local buttonHeight = math.max(returnButton and returnButton.AbsoluteSize.Y or 0, 40)
+	local gap = math.max(0, tonumber(Config.UI.Focus.Gap) or 12)
+	local maxWidth = math.max(1, stageRect.size.X * 0.78)
+	local controlsHeight = hintHeight + buttonHeight + gap * 2
+	local availableHeight = math.max(1, stageRect.size.Y - controlsHeight - gap)
+	local maxHeight = math.max(1, math.min(stageRect.size.Y * 0.62, availableHeight))
+	local source = original.AbsoluteSize
+	local aspect = if source.Y > 0 then source.X / source.Y else 0.75
+	local cardHeight = math.min(maxHeight, maxWidth / math.max(aspect, 0.2))
+	local cardWidth = cardHeight * aspect
+	local minSize = math.max(1, tonumber(Config.UI.Focus.MinCardSize) or 120)
+	if cardHeight >= minSize and cardWidth >= minSize then
+		cardHeight = math.max(cardHeight, minSize)
+		cardWidth = math.max(cardWidth, minSize)
+	end
+	cardWidth = math.min(cardWidth, maxWidth)
+	cardHeight = math.min(cardHeight, maxHeight)
+	local totalHeight = cardHeight + gap + hintHeight + gap + buttonHeight
+	local groupTop = stageRect.pos.Y + math.max(0, (stageRect.size.Y - totalHeight) * 0.5)
+	local centerX = stageRect.pos.X + stageRect.size.X * 0.5
+	local cardRect = { pos = Vector2.new(centerX - cardWidth * 0.5, groupTop), size = Vector2.new(cardWidth, cardHeight) }
+	local hintRect = { pos = Vector2.new(centerX - math.max(focusHint and focusHint.AbsoluteSize.X or 0, 1) * 0.5, groupTop + cardHeight + gap), size = Vector2.new(focusHint and focusHint.AbsoluteSize.X or 0, hintHeight) }
+	local buttonRect = { pos = Vector2.new(centerX - math.max(returnButton and returnButton.AbsoluteSize.X or 0, 1) * 0.5, hintRect.pos.Y + hintHeight + gap), size = Vector2.new(returnButton and returnButton.AbsoluteSize.X or 0, buttonHeight) }
+	local cardTarget = ToLayer(cardRect)
+	local hintTarget = ToLayer(hintRect)
+	local buttonTarget = ToLayer(buttonRect)
+	focusHintTargetPosition = UDim2.fromOffset(hintTarget.center.X, hintTarget.center.Y)
+	returnButtonTargetPosition = UDim2.fromOffset(buttonTarget.center.X, buttonTarget.center.Y)
+	local controls: {GuiObject} = {}
+	if focusHint then table.insert(controls, focusHint) end
+	if returnButton then table.insert(controls, returnButton) end
+	for _, control in ipairs(controls) do
+		control.AnchorPoint = Vector2.new(0.5, 0.5)
+		control.ZIndex = 9998
+		for _, descendant in ipairs(control:GetDescendants()) do
+			if descendant:IsA("GuiObject") then descendant.ZIndex = 9998 end
+		end
+	end
+	if focusHint then focusHint.Size = UDim2.fromOffset(hintRect.size.X, hintRect.size.Y) end
+	if returnButton then returnButton.Size = UDim2.fromOffset(buttonRect.size.X, buttonRect.size.Y) end
+	return stageRect, cardTarget, hintTarget, buttonTarget
 end
 
-local function finishFocusArrival(token: number, clone: any)
+local function setCloneTarget(clone: GuiObject, target: {center: Vector2, size: Vector2})
+	clone.AnchorPoint = Vector2.new(0.5, 0.5)
+	clone.Position = UDim2.fromOffset(target.center.X, target.center.Y)
+	clone.Size = UDim2.fromOffset(target.size.X, target.size.Y)
+end
+
+local function finishFocusArrival(token: number, clone: GuiObject)
 	if token ~= focusToken or focusClone ~= clone or focusState ~= "Focused" or not focusBusy then return end
 	if not focusReferencesAvailable() then
 		if failFocusToSelection then failFocusToSelection() end
 		return
 	end
-	snapFocusClone()
-	clearConnections(focusConnections)
-	local slot = focusSlot
-	if slot then
-		for _, property in ipairs({ "AbsolutePosition", "AbsoluteSize" }) do
-			table.insert(focusConnections, slot:GetPropertyChangedSignal(property):Connect(function()
-				if token == focusToken and focusClone == clone then snapFocusClone() end
-			end))
-		end
-	end
 	focusArrivalComplete = true
 	focusBusy = false
+	setFocusControlsVisible(true, true)
+	debugFocusGeometry("arrived", cardGui(focusedView), nil, nil, clone)
 	local tutorialMode = uiController and type(uiController.IsTutorial) == "function" and uiController.IsTutorial()
 	if not tutorialMode and (pendingAutoLock or (currentPickEndsAt and workspace:GetServerTimeNow() >= currentPickEndsAt)) then
 		pendingAutoLock = false
@@ -894,25 +1153,10 @@ local function finishFocusArrival(token: number, clone: any)
 end
 
 local function raiseFocusClone(cloneGui: GuiObject)
-	if not roundScreen then return end
-	local maxOther = 1
-	for _, object in ipairs(roundScreen:GetDescendants()) do
-		if object:IsA("GuiObject") and object ~= lockInButton and not (lockInButton and object:IsDescendantOf(lockInButton)) then
-			maxOther = math.max(maxOther, object.ZIndex)
-		end
-	end
-	local z = math.min(maxOther + 1, 9998)
-	local objects: {Instance} = { cloneGui }
-	for _, descendant in ipairs(cloneGui:GetDescendants()) do table.insert(objects, descendant) end
-	for _, object in ipairs(objects) do
-		if object:IsA("GuiObject") then object.ZIndex = z end
-	end
-	if lockInButton then
-		local lockZ = math.max(lockInButton.ZIndex, z + 1)
-		lockInButton.ZIndex = lockZ
-		for _, descendant in ipairs(lockInButton:GetDescendants()) do
-			if descendant:IsA("GuiObject") then descendant.ZIndex = math.max(descendant.ZIndex, lockZ) end
-		end
+	local z = 9997
+	cloneGui.ZIndex = z
+	for _, descendant in ipairs(cloneGui:GetDescendants()) do
+		if descendant:IsA("GuiObject") then descendant.ZIndex = z end
 	end
 end
 
@@ -926,8 +1170,7 @@ focusCard = function(view: any, dto: {[string]: any})
 	end
 	local original = cardGui(view)
 	local layer = focusLayer
-	local slot = focusSlot
-	if not original or not original.Parent or not layer or not slot or not cardView then
+	if not original or not original.Parent or not layer or not cardView then
 		focusFallbackForRound = true
 		focusModeAvailable = false
 		legacySelectCard(view, dto)
@@ -935,16 +1178,8 @@ focusCard = function(view: any, dto: {[string]: any})
 	end
 	if focusClone and clearFocus then clearFocus() end
 	layer.Visible = true
-	setFocusLayerInput(true)
-	slot.Visible = true
-	if not configureFocusLayout(original) then
-		layer.Visible = false
-		setFocusLayerInput(false)
-		focusFallbackForRound = true
-		focusModeAvailable = false
-		legacySelectCard(view, dto)
-		return
-	end
+	layer.Active = false
+	setFocusLayerInput(false)
 	saveGridPresentation()
 	focusToken += 1
 	local token = focusToken
@@ -954,101 +1189,88 @@ focusCard = function(view: any, dto: {[string]: any})
 	pendingAutoLock = false
 	selectedCardId = view.CardId
 	focusedView = view
-	RunService.Heartbeat:Wait()
-	if token ~= focusToken then return end
-	if not original.Parent or not focusReferencesAvailable() then
-		restoreGridPresentation()
-		restoreGridCards(false)
-		restoreFocusGeometry()
-		layer.Visible = false
-		setFocusLayerInput(false)
-		focusBusy = false
-		focusedView = nil
-		selectedCardId = nil
-		transitionFocusState("Browsing")
-		focusToken += 1
+	local ok, layout = pcall(function()
+		RunService.Heartbeat:Wait()
+		if token ~= focusToken or not original.Parent then return nil end
+		return layoutFocusStack(original)
+	end)
+	if not ok or not layout or token ~= focusToken then
+		if failFocusToSelection then failFocusToSelection() end
 		return
 	end
-	local targetAnchor = original.AnchorPoint
-	local startRect = focusRect(original, targetAnchor)
-	local destination = focusRect(slot, slot.AnchorPoint)
+	local stageRect, target, hintTarget, buttonTarget = layout
+	local startTarget = ToLayer(focusScreenRect(original))
 	local clone = cardView.Create(dto, layer, { clickable = false, Large = true })
 	if not clone then
-		restoreGridPresentation()
-		restoreGridCards(false)
-		restoreFocusGeometry()
-		layer.Visible = false
-		setFocusLayerInput(false)
-		focusBusy = false
-		focusedView = nil
-		selectedCardId = nil
-		transitionFocusState("Browsing")
-		focusToken += 1
-		focusFallbackForRound = true
-		focusModeAvailable = false
-		legacySelectCard(view, dto)
+		if failFocusToSelection then failFocusToSelection() end
 		return
 	end
 	focusClone = clone
 	local cloneGui = cardGui(clone)
-	if not cloneGui then
-		if clearFocus then clearFocus() end
-		focusModeAvailable = false
-		focusFallbackForRound = true
-		legacySelectCard(view, dto)
+	if not cloneGui or cloneGui.Parent ~= layer then
+		if failFocusToSelection then failFocusToSelection() end
 		return
 	end
-	if UIAnimator.RestoreDesign then UIAnimator.RestoreDesign(cloneGui) end
-	cloneGui.AnchorPoint = targetAnchor
-	cloneGui.Position = startRect.Position
-	cloneGui.Size = startRect.Size
+	cloneGui.Name = "FocusedCardClone"
+	cloneGui.AnchorPoint = Vector2.new(0.5, 0.5)
+	cloneGui.Position = UDim2.fromOffset(startTarget.center.X, startTarget.center.Y)
+	cloneGui.Size = UDim2.fromOffset(startTarget.size.X, startTarget.size.Y)
 	cloneGui.Visible = true
 	raiseFocusClone(cloneGui)
-	trackAnimation(cloneGui)
 	view:SetSelected(true)
 	if UIAnimator.SetHidden then UIAnimator.SetHidden(original, true) end
 	original.Visible = true
-
-	local function hideGrid()
-		if token == focusToken and focusClone == clone and gridContainer and gridContainer.Parent then
-			gridContainer.Visible = false
-		end
-	end
-	task.delay(Config.UI.Focus.GridHideTime + Config.UI.Stagger.Max + 0.2, hideGrid)
+	if focusDim then focusDim:Destroy() end
+	focusDim = Instance.new("Frame")
+	focusDim.Name = "FocusDim"
+	focusDim.BorderSizePixel = 0
+	focusDim.BackgroundColor3 = Color3.new(0, 0, 0)
+	focusDim.BackgroundTransparency = 1
+	focusDim.Active = false
+	focusDim.ZIndex = 9000
+	local dimTarget = ToLayer(focusScreenRect(gridPanel :: GuiObject))
+	focusDim.AnchorPoint = Vector2.new(0.5, 0.5)
+	focusDim.Position = UDim2.fromOffset(dimTarget.center.X, dimTarget.center.Y)
+	focusDim.Size = UDim2.fromOffset(dimTarget.size.X, dimTarget.size.Y)
+	focusDim.Parent = layer
+	createFocusTween(focusDim, { BackgroundTransparency = math.clamp(tonumber(Config.UI.Focus.Dim) or 0.35, 0, 1) }, Config.UI.Focus.Time, Enum.EasingDirection.Out, token, nil)
+	setText({ "SelectedCardName", "SelectedCardLabel" }, tostring(dto.name or ""), true)
+	setFocusHint("Choose another card or lock this one.")
+	snapControl(focusHint, false, UDim2.fromOffset(hintTarget.center.X, hintTarget.center.Y))
+	snapControl(returnButton, false, UDim2.fromOffset(buttonTarget.center.X, buttonTarget.center.Y))
 	for index, gridView in ipairs(gridViews) do
 		if gridView ~= view and type(gridView.SetScaleFactor) == "function" then
 			local stagger = math.min((index - 1) * Config.UI.Focus.GridStep, Config.UI.Stagger.Max)
-			task.delay(stagger, function()
-				if token ~= focusToken or focusClone ~= clone then return end
-				gridView:SetScaleFactor("Hide", 0, true, Config.UI.Focus.GridHideTime)
+			scheduleFocus(stagger, token, function()
+				if focusState == "Focused" and gridView.SetScaleFactor then gridView:SetScaleFactor("Hide", 0, true, Config.UI.Focus.GridHideTime) end
 			end)
 		end
 	end
 	if examplesPanel and examplesPanel.Parent then
 		trackAnimation(examplesPanel)
-		UIAnimator.ScaleOut({ examplesPanel }, {
-			Step = 0,
-			Time = Config.UI.Focus.GridHideTime,
-			Scale = false,
-			Transparency = Config.UI.Focus.ExamplesDim,
-		})
+		UIAnimator.ScaleOut({ examplesPanel }, { Step = 0, Time = Config.UI.Focus.GridHideTime, Scale = false, Transparency = Config.UI.Focus.ExamplesDim })
 	end
-	setText({ "SelectedCardName", "SelectedCardLabel" }, tostring(dto.name or ""), true)
-	setFocusHint("Choose another card or lock this one.")
-	setFocusControlsVisible(true)
-	if lockInButton and lockInButton:IsA("GuiButton") then
+	if lockInButton then
 		setButtonEnabled(lockInButton, true)
 		trackAnimation(lockInButton)
 		UIAnimator.Pulse(lockInButton)
 	end
 	if soundController and type(soundController.Play) == "function" then soundController.Play("Select") end
-
-	local function arrival()
-		finishFocusArrival(token, clone)
+	debugFocusGeometry("start", original, stageRect, target, cloneGui)
+	local completed = false
+	local function arrived()
+		if completed then return end
+		completed = true
+		if token ~= focusToken or focusClone ~= clone then return end
+		setCloneTarget(cloneGui, target)
+		finishFocusArrival(token, cloneGui)
 	end
-	task.delay(Config.UI.Focus.Time + 0.25, arrival)
-	local flyOk = pcall(UIAnimator.FlyTo, cloneGui, destination, Config.UI.Focus.Time, arrival)
-	if not flyOk then arrival() end
+	local tween = createFocusTween(cloneGui, {
+		Position = UDim2.fromOffset(target.center.X, target.center.Y),
+		Size = UDim2.fromOffset(target.size.X, target.size.Y),
+	}, Config.UI.Focus.Time, Enum.EasingDirection.Out, token, arrived)
+	scheduleFocus(Config.UI.Focus.Time + 0.25, token, arrived)
+	if not tween then arrived() end
 end
 
 returnFocusedCard = function()
@@ -1061,72 +1283,92 @@ returnFocusedCard = function()
 		if failFocusToSelection then failFocusToSelection() end
 		return
 	end
-
 	focusBusy = true
 	focusToken += 1
 	local token = focusToken
+	cancelFocusAnimations()
 	transitionFocusState("Returning", focusedCardId)
 	setButtonEnabled(lockInButton, false)
+	if focusDim then createFocusTween(focusDim, { BackgroundTransparency = 1 }, Config.UI.Focus.ReturnTime, Enum.EasingDirection.InOut, token, nil) end
 	setFocusControlsVisible(false, true)
 	if soundController and type(soundController.Play) == "function" then soundController.Play("Back") end
-
 	local finished = false
 	local function finishReturn()
 		if finished or token ~= focusToken then return end
 		finished = true
-		clearConnections(focusConnections)
-		if UIAnimator.Cancel then UIAnimator.Cancel(cloneGui) end
-		if UIAnimator.Clear then UIAnimator.Clear(cloneGui) end
-		if clone and type(clone.Destroy) == "function" then clone:Destroy() end
+		cancelFocusAnimations()
+		if cloneGui.Parent then
+			if UIAnimator.Cancel then attemptFocusCleanup("return tween cancel", function() UIAnimator.Cancel(cloneGui) end) end
+			if UIAnimator.Clear then attemptFocusCleanup("return clone animator", function() UIAnimator.Clear(cloneGui) end) end
+		end
+		if clone and type(clone.Destroy) == "function" then attemptFocusCleanup("return clone destroy", function() clone:Destroy() end)
+		elseif cloneGui.Parent then attemptFocusCleanup("return clone gui destroy", function() cloneGui:Destroy() end) end
 		focusClone = nil
-		restoreGridPresentation()
-		restoreGridCards(false)
-		if original.Parent then original.Visible = true end
-		restoreFocusGeometry()
-		setFocusControlsVisible(false, false)
-		hideFocusLayer()
+		if focusDim then attemptFocusCleanup("return dim destroy", function() focusDim:Destroy() end); focusDim = nil end
+		attemptFocusCleanup("return grid presentation", restoreGridPresentation)
+		attemptFocusCleanup("return grid cards", function() restoreGridCards(false) end)
+		if original.Parent then
+			attemptFocusCleanup("return original visibility", function()
+				original.Visible = true
+				if UIAnimator.SetHidden then UIAnimator.SetHidden(original, false) end
+			end)
+		end
+		attemptFocusCleanup("return control geometry", restoreFocusGeometry)
+		attemptFocusCleanup("return control visibility", function() setFocusControlsVisible(false, false) end)
+		attemptFocusCleanup("return focus layer", hideFocusLayer)
 		focusedView = nil
 		selectedCardId = nil
-		restoreSelectedCardName()
+		attemptFocusCleanup("return selected label", restoreSelectedCardName)
 		if focusHintTextObject and focusHintTextObject.Parent and focusHintOriginalText ~= nil then
-			(focusHintTextObject :: any).Text = focusHintOriginalText
+			attemptFocusCleanup("return hint text", function() (focusHintTextObject :: any).Text = focusHintOriginalText end)
 		end
-		if lockButtonOriginalText then setLockButtonText(lockButtonOriginalText) end
+		if lockButtonOriginalText then attemptFocusCleanup("return lock label", function() setLockButtonText(lockButtonOriginalText :: string) end) end
 		focusBusy = false
 		pendingAutoLock = false
 		transitionFocusState("Browsing")
 		focusToken += 1
-		local integrityOk, reason = checkGridIntegrity()
-		if Config.Debug.CardFocus == true then debugCardFocus("Return integrity=" .. tostring(integrityOk) .. " reason=" .. reason) end
-		if not integrityOk then RebuildGrid() end
-		setButtonEnabled(lockInButton, false)
+		local integrityOk, reason = false, "integrity check failed"
+		local checkOk, checkResult, checkReason = pcall(checkGridIntegrity)
+		if checkOk then integrityOk = checkResult; reason = checkReason else reason = tostring(checkResult) end
+		debugCardFocus("Return integrity=" .. tostring(integrityOk) .. " reason=" .. tostring(reason))
+		if not integrityOk then attemptFocusCleanup("grid rebuild", RebuildGrid) end
+		attemptFocusCleanup("lock button state", function() setButtonEnabled(lockInButton, false) end)
 	end
-
-	task.delay(Config.UI.Focus.ReturnTime + Config.UI.Stagger.Max + 0.25, finishReturn)
-	local ok, target = pcall(function()
+	local function beginReturnTween()
+		if token ~= focusToken or focusClone ~= clone then return end
+		local ok, destination = pcall(function()
+			if not original.Parent then error("original card detached") end
+			return ToLayer(focusScreenRect(original))
+		end)
+		if not ok or not destination then finishReturn(); return end
+		local done = false
+		local function arrived()
+			if done or token ~= focusToken then return end
+			done = true
+			finishReturn()
+		end
+		local tween = createFocusTween(cloneGui, {
+			Position = UDim2.fromOffset(destination.center.X, destination.center.Y),
+			Size = UDim2.fromOffset(destination.size.X, destination.size.Y),
+		}, Config.UI.Focus.ReturnTime, Enum.EasingDirection.InOut, token, arrived)
+		scheduleFocus(Config.UI.Focus.ReturnTime + 0.35, token, arrived)
+		if not tween then arrived() end
+	end
+	local ok = pcall(function()
 		restoreGridPresentation()
-		original.Visible = true
-		if UIAnimator.SetHidden then UIAnimator.SetHidden(original, false) end
+		if original.Parent then
+			original.Visible = true
+			if UIAnimator.SetHidden then UIAnimator.SetHidden(original, false) end
+		end
 		RunService.Heartbeat:Wait()
-		if token ~= focusToken or focusClone ~= clone or not original.Parent then return nil end
-		local destination = focusRect(original, cloneGui.AnchorPoint)
+		if token ~= focusToken then return end
 		restoreGridCards(true, token)
 		if examplesPanel and examplesPanel.Parent then
-			UIAnimator.ScaleIn({ examplesPanel }, {
-				Step = 0,
-				Time = Config.UI.Focus.ReturnTime,
-				Scale = false,
-				Reset = true,
-			})
+			UIAnimator.ScaleIn({ examplesPanel }, { Step = 0, Time = Config.UI.Focus.ReturnTime, Scale = false, Reset = true })
 		end
-		return destination
+		beginReturnTween()
 	end)
-	if not ok or type(target) ~= "table" then
-		finishReturn()
-		return
-	end
-	local flyOk = pcall(UIAnimator.FlyTo, cloneGui, target, Config.UI.Focus.ReturnTime, finishReturn)
-	if not flyOk then finishReturn() end
+	if not ok then finishReturn() end
 end
 
 local function finishPickPhase(token: number)
@@ -1300,6 +1542,9 @@ local function onLockButtonActivated()
 end
 
 local function bindFocusControls()
+	table.clear(focusControlDesign)
+	captureFocusControl(focusHint)
+	captureFocusControl(returnButton)
 	if focusLayer and focusLayer.Parent then hideFocusLayer() end
 	if returnButton and returnButton.Parent then
 		returnButton.Visible = false
@@ -1338,7 +1583,6 @@ local function bindFocusControls()
 	monitorReference(gridContainer)
 	monitorReference(lockInButton)
 	monitorReference(focusLayer)
-	monitorReference(focusSlot)
 	monitorReference(returnButton)
 	monitorReference(focusHint)
 	monitorReference(focusHintTextObject)
@@ -1385,7 +1629,6 @@ function RoundUI.Init(screenGui: ScreenGui)
 	lockInButton = nil
 	lockButtonLabel = nil
 	focusLayer = nil
-	focusSlot = nil
 	returnButton = nil
 	focusHint = nil
 	examplesPanel = nil
@@ -1513,7 +1756,8 @@ function RoundUI.OnCardLockAck(payload: {[string]: any})
 		setLockButtonText("LOCKED")
 		setText({ "PickStatusLabel" }, "Card locked", true)
 		if focusHint then
-			focusHint.Visible = true
+			snapControl(focusHint, true, focusHintTargetPosition)
+			setFocusLayerInput(false)
 			setFocusHint("Locked in! Waiting for others…")
 			UIAnimator.PopIn(focusHint)
 		end

@@ -270,6 +270,11 @@ end
 
 local function populateResults(results: any, practice: boolean)
 	clearResultRows()
+	local list = findRevealElement({ "ResultsList" })
+	if list then
+		local grid = list:FindFirstChildWhichIsA("UIGridLayout")
+		if grid then grid.SortOrder = Enum.SortOrder.LayoutOrder end
+	end
 	if type(results) ~= "table" then return end
 	local sorted = table.clone(results)
 	table.sort(sorted, function(left, right)
