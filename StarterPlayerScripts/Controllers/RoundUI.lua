@@ -1189,16 +1189,15 @@ focusCard = function(view: any, dto: {[string]: any})
 	pendingAutoLock = false
 	selectedCardId = view.CardId
 	focusedView = view
-	local ok, layout = pcall(function()
+	local ok, stageRect, target, hintTarget, buttonTarget = pcall(function()
 		RunService.Heartbeat:Wait()
 		if token ~= focusToken or not original.Parent then return nil end
 		return layoutFocusStack(original)
 	end)
-	if not ok or not layout or token ~= focusToken then
+	if not ok or not stageRect or not target or not hintTarget or not buttonTarget or token ~= focusToken then
 		if failFocusToSelection then failFocusToSelection() end
 		return
 	end
-	local stageRect, target, hintTarget, buttonTarget = layout
 	local startTarget = ToLayer(focusScreenRect(original))
 	local clone = cardView.Create(dto, layer, { clickable = false, Large = true })
 	if not clone then
