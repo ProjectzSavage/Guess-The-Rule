@@ -12,6 +12,7 @@ local uiAnimator: any = nil
 local soundController: any = nil
 local cardConfig = Config.UI.Card
 local scaleStates: {[GuiObject]: any} = setmetatable({}, { __mode = "k" })
+local ghostSnapshots: {[GuiObject]: any} = setmetatable({}, { __mode = "k" })
 
 local function cardTweenInfo(duration: number, flash: boolean?): TweenInfo
 	local config = Config.UI.CardTween
@@ -82,6 +83,86 @@ function CardView.ApplyScale(card: GuiObject, animate: boolean?, duration: numbe
 	end
 end
 
+function CardView.SetCardGhostHidden(view: any, hidden: boolean)
+	local card = if typeof(view) == "Instance" and view:IsA("GuiObject") then view else view and view.Instance
+	if not card or not card:IsA("GuiObject") then return end
+	local clickTarget = if type(view) == "table" then view.ClickTarget else if card:IsA("GuiButton") then card else nil
+	if hidden then
+		if ghostSnapshots[card] then return end
+		local snapshot = { Values = {}, HitActive = nil, HitInteractable = nil, HitAutoButtonColor = nil }
+		local objects: {Instance} = { card }
+		for _, descendant in ipairs(card:GetDescendants()) do table.insert(objects, descendant) end
+		for _, object in ipairs(objects) do
+			local properties: {string} = {}
+			if object:IsA("GuiObject") then table.insert(properties, "BackgroundTransparency") end
+			if object:IsA("CanvasGroup") then table.insert(properties, "GroupTransparency") end
+			if object:IsA("ImageLabel") or object:IsA("ImageButton") then table.insert(properties, "ImageTransparency") end
+			if object:IsA("TextLabel") or object:IsA("TextButton") or object:IsA("TextBox") then
+				table.insert(properties, "TextTransparency")
+				table.insert(properties, "TextStrokeTransparency")
+			end
+			if object:IsA("UIStroke") then table.insert(properties, "Transparency") end
+			for _, property in ipairs(properties) do
+				local attribute = if property == "BackgroundTransparency" then "BaseBackgroundTransparency"
+					elseif property == "GroupTransparency" then "BaseGroupTransparency"
+					elseif property == "ImageTransparency" then "BaseImageTransparency"
+					elseif property == "TextTransparency" then "BaseTextTransparency"
+					elseif property == "TextStrokeTransparency" then "BaseTextStrokeTransparency"
+					else "BaseStrokeTransparency"
+				local baseValue = object:GetAttribute(attribute)
+				local ok, currentValue = pcall(function() return (object :: any)[property] end)
+				if ok and type(currentValue) == "number" then
+					local values = snapshot.Values[object]
+					if not values then values = {}; snapshot.Values[object] = values end
+					values[property] = if type(baseValue) == "number" then baseValue else currentValue
+					pcall(function() (object :: any)[property] = 1 end)
+				end
+			end
+		end
+		if clickTarget and clickTarget:IsA("GuiObject") then
+			snapshot.HitActive = clickTarget.Active
+			pcall(function() snapshot.HitInteractable = clickTarget.Interactable end)
+			if clickTarget:IsA("GuiButton") then snapshot.HitAutoButtonColor = clickTarget.AutoButtonColor end
+			clickTarget.Active = false
+			pcall(function() clickTarget.Interactable = false end)
+		end
+		ghostSnapshots[card] = snapshot
+		if Config.Debug.CardFocus == true then
+			for object, values in pairs(snapshot.Values) do
+				for property in pairs(values) do
+					local ok, value = pcall(function() return (object :: any)[property] end)
+					if ok and type(value) == "number" and value < 0.999 then
+						warn(string.format("%s: hidden card descendant still renders: %s.%s=%s", Config.Game.DisplayName, object:GetFullName(), property, tostring(value)))
+					end
+				end
+			end
+		end
+	else
+		local snapshot = ghostSnapshots[card]
+		if not snapshot then return end
+		for object, values in pairs(snapshot.Values) do
+			if object.Parent then
+				for property, fallback in pairs(values) do
+					local attribute = if property == "BackgroundTransparency" then "BaseBackgroundTransparency"
+						elseif property == "GroupTransparency" then "BaseGroupTransparency"
+						elseif property == "ImageTransparency" then "BaseImageTransparency"
+						elseif property == "TextTransparency" then "BaseTextTransparency"
+						elseif property == "TextStrokeTransparency" then "BaseTextStrokeTransparency"
+						else "BaseStrokeTransparency"
+					local baseValue = object:GetAttribute(attribute)
+					pcall(function() (object :: any)[property] = if type(baseValue) == "number" then baseValue else fallback end)
+				end
+			end
+		end
+		if clickTarget and clickTarget.Parent then
+			clickTarget.Active = if snapshot.HitActive == nil then true else snapshot.HitActive
+			if snapshot.HitInteractable ~= nil then pcall(function() clickTarget.Interactable = snapshot.HitInteractable end) end
+			if clickTarget:IsA("GuiButton") and snapshot.HitAutoButtonColor ~= nil then clickTarget.AutoButtonColor = snapshot.HitAutoButtonColor end
+		end
+		ghostSnapshots[card] = nil
+	end
+end
+
 function CardView.Init(gui: ScreenGui)
 	local templates = gui:FindFirstChild("Templates", true)
 	local candidate = if templates then templates:FindFirstChild("CardTemplate") else nil
@@ -101,6 +182,49 @@ function CardView.SetSoundController(controller: any)
 	soundController = controller
 end
 
+local function copyGuiProperties(source: GuiObject, target: GuiObject, properties: {string})
+	for _, property in ipairs(properties) do
+		pcall(function() (target :: any)[property] = (source :: any)[property] end)
+	end
+end
+
+local function makeStaticButtonRoot(source: GuiButton): Frame
+	local wrapper = Instance.new("Frame")
+	copyGuiProperties(source, wrapper, {
+		"AnchorPoint", "Position", "Size", "Rotation", "ZIndex", "LayoutOrder",
+		"BackgroundColor3", "BackgroundTransparency", "BorderColor3", "BorderSizePixel",
+		"ClipsDescendants", "Visible", "SizeConstraint", "AutomaticSize",
+	})
+	if source:IsA("TextButton") and source.Text ~= "" then
+		local label = Instance.new("TextLabel")
+		label.Name = "FocusButtonText"
+		label.BackgroundTransparency = 1
+		label.BorderSizePixel = 0
+		label.Size = UDim2.fromScale(1, 1)
+		label.Position = UDim2.fromScale(0, 0)
+		label.ZIndex = source.ZIndex
+		for _, property in ipairs({ "Text", "TextColor3", "TextTransparency", "TextStrokeColor3", "TextStrokeTransparency", "TextSize", "Font", "FontFace", "TextScaled", "TextWrapped", "TextXAlignment", "TextYAlignment", "RichText", "LineHeight" }) do
+			pcall(function() (label :: any)[property] = (source :: any)[property] end)
+		end
+		label.Parent = wrapper
+	elseif source:IsA("ImageButton") and source.Image ~= "" then
+		local image = Instance.new("ImageLabel")
+		image.Name = "FocusButtonImage"
+		image.BackgroundTransparency = 1
+		image.BorderSizePixel = 0
+		image.Size = UDim2.fromScale(1, 1)
+		image.Position = UDim2.fromScale(0, 0)
+		image.ZIndex = source.ZIndex
+		for _, property in ipairs({ "Image", "ImageColor3", "ImageTransparency", "ImageRectOffset", "ImageRectSize", "ResampleMode", "ScaleType", "SliceCenter", "SliceScale", "TileSize" }) do
+			pcall(function() (image :: any)[property] = (source :: any)[property] end)
+		end
+		image.Parent = wrapper
+	end
+	for _, child in ipairs(source:GetChildren()) do child.Parent = wrapper end
+	source:Destroy()
+	return wrapper
+end
+
 function CardView.Create(cardDTO: {[string]: any}, parent: Instance, options: {[string]: any}?): any
 	if not template or not template.Parent then
 		warn(string.format("%s: CardView.Create cannot clone CardTemplate", Config.Game.DisplayName))
@@ -108,22 +232,31 @@ function CardView.Create(cardDTO: {[string]: any}, parent: Instance, options: {[
 	end
 	if type(cardDTO) ~= "table" or type(cardDTO.id) ~= "string" then return nil end
 
-	local card = template:Clone()
+	local focusClone = options ~= nil and options.FocusClone == true
+	local card: GuiObject = template:Clone()
+	if focusClone and card:IsA("GuiButton") then card = makeStaticButtonRoot(card) end
 	if uiAnimator and type(uiAnimator.SnapshotDesign) == "function" then uiAnimator.SnapshotDesign(card) end
 	local scaleBase = 1
-	local authoredScale = card:FindFirstChild("CardScale")
-	if not authoredScale or not authoredScale:IsA("UIScale") then
-		authoredScale = card:FindFirstChildWhichIsA("UIScale", true)
+	if not focusClone then
+		local authoredScale = card:FindFirstChild("CardScale")
+		if not authoredScale or not authoredScale:IsA("UIScale") then
+			authoredScale = card:FindFirstChildWhichIsA("UIScale", true)
+		end
+		if authoredScale and authoredScale:IsA("UIScale") then scaleBase = authoredScale.Scale end
 	end
-	if authoredScale and authoredScale:IsA("UIScale") then scaleBase = authoredScale.Scale end
+	local toRemove: {Instance} = {}
 	for _, descendant in ipairs(card:GetDescendants()) do
-		if descendant:IsA("UIScale") then descendant:Destroy() end
+		if descendant:IsA("UIScale") or (focusClone and (descendant:IsA("GuiButton") or descendant:IsA("TextBox"))) then table.insert(toRemove, descendant) end
 	end
-	local cardScale = Instance.new("UIScale")
-	cardScale.Name = "CardScale"
-	cardScale.Scale = scaleBase
-	cardScale:SetAttribute("BaseScale", scaleBase)
-	cardScale.Parent = card
+	for _, descendant in ipairs(toRemove) do descendant:Destroy() end
+	local cardScale: UIScale? = nil
+	if not focusClone then
+		cardScale = Instance.new("UIScale")
+		cardScale.Name = "CardScale"
+		cardScale.Scale = scaleBase
+		cardScale:SetAttribute("BaseScale", scaleBase)
+		cardScale.Parent = card
+	end
 
 	card.Name = "Card_" .. cardDTO.id
 	card:SetAttribute("CardId", cardDTO.id)
@@ -161,9 +294,10 @@ function CardView.Create(cardDTO: {[string]: any}, parent: Instance, options: {[
 	for _, object in ipairs(cardObjects) do
 		if object:IsA("GuiObject") then
 			baseZIndexes[object] = safeDesignValue(object, "BaseZIndex", object.ZIndex)
-			if object ~= card then
+			if focusClone or object ~= card then
 				object.Active = false
 				object.Interactable = false
+				pcall(function() object.Selectable = false end)
 			end
 			if object:IsA("GuiButton") then
 				object:SetAttribute("UIAnimatorSkipBind", true)
@@ -172,7 +306,9 @@ function CardView.Create(cardDTO: {[string]: any}, parent: Instance, options: {[
 		end
 	end
 
-	if card:IsA("GuiButton") then
+	if focusClone then
+		hitTarget = nil
+	elseif card:IsA("GuiButton") then
 		hitTarget = card
 	else
 		local hitArea = Instance.new("TextButton")

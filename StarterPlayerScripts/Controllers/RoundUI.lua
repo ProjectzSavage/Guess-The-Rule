@@ -86,6 +86,9 @@ local sendLockCard: ((boolean) -> boolean)? = nil
 local cardGui: (any) -> GuiObject?
 local debugCardFocus: (string) -> ()
 local setInteractable: (GuiObject, boolean) -> ()
+local focusChangedListeners: {any} = {}
+local gridScrollTween: Tween? = nil
+local tutorialStatusVisibility: {[GuiObject]: {Visible: boolean, Text: string?}} = {}
 
 local function findNamed(root: Instance?, names: {string}): Instance?
 	if not root then return nil end
@@ -94,6 +97,30 @@ local function findNamed(root: Instance?, names: {string}): Instance?
 		if object then return object end
 	end
 	return nil
+end
+
+local function setTutorialStatusHidden(hidden: boolean)
+	local names = { "TimerLabel", "MatchTimer", "CountdownLabel", "PickStatusLabel", "PickProgressLabel", "LockedCountLabel", "WaitingForOthersLabel", "WaitingForOthers" }
+	if hidden then
+		for _, name in ipairs(names) do
+			local status = findNamed(gui, { name })
+			if status and status:IsA("GuiObject") then
+				if tutorialStatusVisibility[status] == nil then
+					local text = if status:IsA("TextLabel") or status:IsA("TextButton") or status:IsA("TextBox") then status.Text else nil
+					tutorialStatusVisibility[status] = { Visible = status.Visible, Text = text }
+				end
+				status.Visible = false
+			end
+		end
+	else
+		for status, snapshot in pairs(tutorialStatusVisibility) do
+			if status.Parent then
+				status.Visible = snapshot.Visible
+				if snapshot.Text ~= nil and (status:IsA("TextLabel") or status:IsA("TextButton") or status:IsA("TextBox")) then status.Text = snapshot.Text end
+			end
+		end
+		table.clear(tutorialStatusVisibility)
+	end
 end
 
 local function findTextTarget(root: Instance): Instance?
@@ -624,8 +651,9 @@ local function restoreGridCards(animate: boolean, token: number?, excludedView: 
 		if object and object.Parent then
 			if view == excludedView then
 				object.Visible = true
-				if UIAnimator.SetHidden then UIAnimator.SetHidden(object, true) end
+				if cardView and type(cardView.SetCardGhostHidden) == "function" then cardView.SetCardGhostHidden(view, true) end
 			else
+				if cardView and type(cardView.SetCardGhostHidden) == "function" then cardView.SetCardGhostHidden(view, false) end
 				if type(view.RestoreGridState) == "function" then
 					view:RestoreGridState()
 				else
@@ -729,6 +757,15 @@ local function transitionFocusState(nextState: string, cardId: string?)
 	focusedCardId = if nextState == "Focused" then cardId else nil
 	debugCardFocus(string.format("%s->%s card=%s", previous, nextState, cardId or selectedCardId or "none"))
 	if nextState ~= "Browsing" then clearGridPointerStates() end
+	local publicState = if nextState == "Returning" then "Browsing" else nextState
+	if publicState == "Focused" or publicState == "Browsing" or publicState == "Locking" or publicState == "Locked" then
+		for _, listener in ipairs(table.clone(focusChangedListeners)) do
+			if listener.Connected then
+				local ok, failure = pcall(listener.Callback, publicState, if publicState == "Focused" then cardId else selectedCardId)
+				if not ok then warn(string.format("%s: focus listener failed: %s", Config.Game.DisplayName, tostring(failure))) end
+			end
+		end
+	end
 end
 
 local lastGridGateDebug: string? = nil
@@ -1090,7 +1127,8 @@ local function layoutFocusStack(original: GuiObject): any
 	local maxWidth = math.max(1, stageRect.size.X * 0.78)
 	local controlsHeight = hintHeight + buttonHeight + gap * 2
 	local availableHeight = math.max(1, stageRect.size.Y - controlsHeight - gap)
-	local maxHeight = math.max(1, math.min(stageRect.size.Y * 0.62, availableHeight))
+	local maxFraction = math.clamp(tonumber(Config.UI.Focus.MaxHeightFraction) or 0.62, 0.05, 1)
+	local maxHeight = math.max(1, math.min(stageRect.size.Y * maxFraction, availableHeight))
 	local source = original.AbsoluteSize
 	local aspect = if source.Y > 0 then source.X / source.Y else 0.75
 	local cardHeight = math.min(maxHeight, maxWidth / math.max(aspect, 0.2))
@@ -1199,7 +1237,7 @@ focusCard = function(view: any, dto: {[string]: any})
 		return
 	end
 	local startTarget = ToLayer(focusScreenRect(original))
-	local clone = cardView.Create(dto, layer, { clickable = false, Large = true })
+	local clone = cardView.Create(dto, layer, { clickable = false, Large = true, FocusClone = true })
 	if not clone then
 		if failFocusToSelection then failFocusToSelection() end
 		return
@@ -1211,13 +1249,27 @@ focusCard = function(view: any, dto: {[string]: any})
 		return
 	end
 	cloneGui.Name = "FocusedCardClone"
+	for _, descendant in ipairs(cloneGui:GetDescendants()) do
+		if descendant:IsA("UIScale") or descendant.Name == "HitArea" or descendant:IsA("GuiButton") or descendant:IsA("TextBox") then
+			debugCardFocus("invalid focus clone descendant removed: " .. descendant.Name)
+			descendant:Destroy()
+		elseif descendant:IsA("GuiObject") then
+			local interactive = descendant.Active
+			pcall(function() interactive = interactive or descendant.Interactable or descendant.Selectable end)
+			if interactive then
+				debugCardFocus("interactive focus clone descendant disabled: " .. descendant.Name)
+				descendant.Active = false
+				pcall(function() descendant.Interactable = false; descendant.Selectable = false end)
+			end
+		end
+	end
 	cloneGui.AnchorPoint = Vector2.new(0.5, 0.5)
 	cloneGui.Position = UDim2.fromOffset(startTarget.center.X, startTarget.center.Y)
 	cloneGui.Size = UDim2.fromOffset(startTarget.size.X, startTarget.size.Y)
 	cloneGui.Visible = true
 	raiseFocusClone(cloneGui)
 	view:SetSelected(true)
-	if UIAnimator.SetHidden then UIAnimator.SetHidden(original, true) end
+	if cardView and type(cardView.SetCardGhostHidden) == "function" then cardView.SetCardGhostHidden(view, true) end
 	original.Visible = true
 	if focusDim then focusDim:Destroy() end
 	focusDim = Instance.new("Frame")
@@ -1309,7 +1361,7 @@ returnFocusedCard = function()
 		if original.Parent then
 			attemptFocusCleanup("return original visibility", function()
 				original.Visible = true
-				if UIAnimator.SetHidden then UIAnimator.SetHidden(original, false) end
+				if cardView and type(cardView.SetCardGhostHidden) == "function" then cardView.SetCardGhostHidden(view, false) end
 			end)
 		end
 		attemptFocusCleanup("return control geometry", restoreFocusGeometry)
@@ -1357,7 +1409,7 @@ returnFocusedCard = function()
 		restoreGridPresentation()
 		if original.Parent then
 			original.Visible = true
-			if UIAnimator.SetHidden then UIAnimator.SetHidden(original, false) end
+			if cardView and type(cardView.SetCardGhostHidden) == "function" then cardView.SetCardGhostHidden(view, false) end
 		end
 		RunService.Heartbeat:Wait()
 		if token ~= focusToken then return end
@@ -1612,6 +1664,7 @@ function RoundUI.SetUIAnimator(animator: any)
 end
 
 function RoundUI.Init(screenGui: ScreenGui)
+	setTutorialStatusHidden(false)
 	clearConnections(connections)
 	clearCards()
 	clearOptions()
@@ -1665,6 +1718,8 @@ function RoundUI.OnMatchStarted(_payload: any?)
 	rulePending = false
 	hideSkipPractice()
 	setVisible({ "PracticeBanner" }, false)
+	local isTutorial = uiController and type(uiController.IsTutorial) == "function" and uiController.IsTutorial()
+	setTutorialStatusHidden(isTutorial == true)
 end
 
 function RoundUI.OnRoundStart(payload: {[string]: any})
@@ -1699,10 +1754,7 @@ function RoundUI.OnRoundStart(payload: {[string]: any})
 		elseif payload.isPractice == true then "PRACTICE"
 		else string.format("Round %d/%d", tonumber(payload.round) or 0, tonumber(payload.totalRounds) or Config.Game.TotalRounds)
 	setText({ "RoundLabel" }, roundLabel, true)
-	if isTutorial then
-		local timerLabel = findNamed(gui, { "TimerLabel", "MatchTimer", "CountdownLabel" })
-		if timerLabel and timerLabel:IsA("GuiObject") then timerLabel.Visible = false end
-	end
+	setTutorialStatusHidden(isTutorial == true)
 	local practiceBanner = findNamed(gui, { "PracticeBanner" })
 	if practiceBanner and practiceBanner:IsA("GuiObject") then
 		practiceBanner.Visible = payload.isPractice == true
@@ -1753,7 +1805,9 @@ function RoundUI.OnCardLockAck(payload: {[string]: any})
 		if focusClone then focusClone:SetState("Locked") end
 		setButtonEnabled(lockInButton, false)
 		setLockButtonText("LOCKED")
-		setText({ "PickStatusLabel" }, "Card locked", true)
+		if not (uiController and type(uiController.IsTutorial) == "function" and uiController.IsTutorial()) then
+			setText({ "PickStatusLabel" }, "Card locked", true)
+		end
 		if focusHint then
 			snapControl(focusHint, true, focusHintTargetPosition)
 			setFocusLayerInput(false)
@@ -1764,7 +1818,9 @@ function RoundUI.OnCardLockAck(payload: {[string]: any})
 		transitionFocusState(if focusModeAvailable and focusClone then "Focused" else "Browsing", if focusModeAvailable and focusClone then selectedCardId else nil)
 		focusBusy = if focusModeAvailable and focusClone then not focusArrivalComplete else false
 		if lockButtonOriginalText then setLockButtonText(lockButtonOriginalText) end
-		setText({ "PickStatusLabel" }, string.format("%s: card could not be locked; choose again", Config.Game.DisplayName), true)
+		if not (uiController and type(uiController.IsTutorial) == "function" and uiController.IsTutorial()) then
+			setText({ "PickStatusLabel" }, string.format("%s: card could not be locked; choose again", Config.Game.DisplayName), true)
+		end
 		if uiController and type(uiController.Toast) == "function" then
 			uiController.Toast(string.format("%s: card could not be locked; choose again", Config.Game.DisplayName))
 		end
@@ -1778,6 +1834,7 @@ function RoundUI.OnCardLockAck(payload: {[string]: any})
 end
 
 function RoundUI.OnPickProgress(payload: {[string]: any})
+	if uiController and type(uiController.IsTutorial) == "function" and uiController.IsTutorial() then return end
 	if type(payload) == "table" then
 		setText({ "PickProgressLabel", "LockedCountLabel" }, string.format("%d/%d locked", tonumber(payload.locked) or 0, tonumber(payload.total) or 0), true)
 	end
@@ -1840,6 +1897,7 @@ function RoundUI.OnPodiumShow(_payload: any?)
 end
 
 function RoundUI.OnMatchEnded(_payload: any?)
+	setTutorialStatusHidden(false)
 	introFinished = false
 	cancelRoundTasks()
 	if clearFocus then clearFocus() end
@@ -1863,8 +1921,71 @@ function RoundUI.OnMatchEnded(_payload: any?)
 	pendingAutoLock = false
 end
 
+function RoundUI.GetGridCard(cardId: string): GuiObject?
+	if type(cardId) ~= "string" then return nil end
+	return cardGui(gridViewById[cardId])
+end
+
+function RoundUI.ScrollToCard(cardId: string, animate: boolean)
+	local card = RoundUI.GetGridCard(cardId)
+	local container = gridContainer
+	if not card or not card.Parent or not container or not container:IsA("ScrollingFrame") then return end
+	local viewLeft = container.AbsolutePosition.X
+	local viewTop = container.AbsolutePosition.Y
+	local viewRight = viewLeft + container.AbsoluteSize.X
+	local viewBottom = viewTop + container.AbsoluteSize.Y
+	local cardLeft = card.AbsolutePosition.X
+	local cardTop = card.AbsolutePosition.Y
+	local cardRight = cardLeft + card.AbsoluteSize.X
+	local cardBottom = cardTop + card.AbsoluteSize.Y
+	local dx = if cardLeft < viewLeft then cardLeft - viewLeft elseif cardRight > viewRight then cardRight - viewRight else 0
+	local dy = if cardTop < viewTop then cardTop - viewTop elseif cardBottom > viewBottom then cardBottom - viewBottom else 0
+	if dx == 0 and dy == 0 then return end
+	local canvas = container.CanvasPosition + Vector2.new(dx, dy)
+	local maxCanvas = container.AbsoluteCanvasSize - container.AbsoluteWindowSize
+	canvas = Vector2.new(math.clamp(canvas.X, 0, math.max(0, maxCanvas.X)), math.clamp(canvas.Y, 0, math.max(0, maxCanvas.Y)))
+	if gridScrollTween then gridScrollTween:Cancel(); gridScrollTween = nil end
+	if animate and Config.UI.Enabled == true and Config.UI.ReducedMotion ~= true then
+		gridScrollTween = TweenService:Create(container, TweenInfo.new(0.22, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), { CanvasPosition = canvas })
+		gridScrollTween.Completed:Once(function() gridScrollTween = nil end)
+		gridScrollTween:Play()
+	else
+		container.CanvasPosition = canvas
+	end
+end
+
+function RoundUI.GetFocusCard(): GuiObject?
+	return cardGui(focusClone)
+end
+
+function RoundUI.GetRuleOption(optionId: string): GuiObject?
+	if type(optionId) ~= "string" then return nil end
+	for _, button in ipairs(optionButtons()) do
+		if button:GetAttribute("OptionId") == optionId then return button end
+	end
+	return nil
+end
+
+function RoundUI.OnFocusChanged(callback: (string, string?) -> ()): any
+	if type(callback) ~= "function" then return { Disconnect = function() end } end
+	local listener = { Callback = callback, Connected = true }
+	table.insert(focusChangedListeners, listener)
+	local handle = {}
+	function handle:Disconnect()
+		if not listener.Connected then return end
+		listener.Connected = false
+		local index = table.find(focusChangedListeners, listener)
+		if index then table.remove(focusChangedListeners, index) end
+	end
+	return handle
+end
+
 function RoundUI.Destroy()
+	setTutorialStatusHidden(false)
 	cancelRoundTasks()
+	if gridScrollTween then gridScrollTween:Cancel(); gridScrollTween = nil end
+	for _, listener in ipairs(focusChangedListeners) do listener.Connected = false end
+	table.clear(focusChangedListeners)
 	if clearFocus then clearFocus() end
 	clearConnections(connections)
 	clearConnections(cardConnections)

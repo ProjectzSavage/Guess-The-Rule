@@ -1,3 +1,25 @@
+local options = {
+	{ id = "t_opt1", text = "Has wheels" },
+	{ id = "t_opt2", text = "Is edible" },
+	{ id = "t_opt3", text = "Can fly" },
+	{ id = "t_opt4", text = "Lives in water" },
+}
+
+local correctOptionId = "t_opt1"
+local optionRng = Random.new()
+for index = #options, 2, -1 do
+	local swapIndex = optionRng:NextInteger(1, index)
+	options[index], options[swapIndex] = options[swapIndex], options[index]
+end
+
+local guideOptionId: string? = nil
+for _, option in ipairs(options) do
+	if option.id == correctOptionId then
+		guideOptionId = option.id
+		break
+	end
+end
+
 local TutorialData = {
 	RuleId = "tutorial_wheels",
 	RuleText = "Has wheels",
@@ -44,13 +66,10 @@ local TutorialData = {
 		{ id = "t_quilt", name = "Quilt", icon = "🧶" },
 		{ id = "t_rainbow", name = "Rainbow", icon = "🌈" },
 	},
-	Options = {
-		{ id = "t_opt1", text = "Has wheels" },
-		{ id = "t_opt2", text = "Is edible" },
-		{ id = "t_opt3", text = "Can fly" },
-		{ id = "t_opt4", text = "Lives in water" },
-	},
-	CorrectOptionId = "t_opt1",
+	Options = options,
+	CorrectOptionId = correctOptionId,
+	GuideCardId = "t_truck",
+	GuideOptionId = guideOptionId,
 	RarityByCardId = {
 		t_truck = "COMMON",
 		t_taxi = "COMMON",
@@ -75,14 +94,81 @@ local TutorialData = {
 		Finish = "FINISH",
 		Skip = "SKIP TUTORIAL",
 		Steps = {
-			{ id = "Welcome", advance = "next", target = nil, text = "Welcome to {game}! We will play one private practice round." },
-			{ id = "Examples", advance = "timer", target = "ExamplesPanel", text = "Green cards follow the hidden rule. Red cards do not. Study the examples." },
-			{ id = "Pick", advance = "event", target = "GridPanel", text = "Choose a grid card that you think follows the rule." },
-			{ id = "Focus", advance = "event", target = "ReturnButton", text = "This is your focus view. Choose another returns to the grid; Lock In commits your card." },
-			{ id = "Rule", advance = "event", target = "RuleOptionsContainer", text = "Now choose the rule that best explains the green cards." },
-			{ id = "Reveal", advance = "next", target = "BadgeRow", text = "Your card was {valid} ({rarity}); your rule was {rule}. Points: {points}." },
-			{ id = "Grow", advance = "next", target = nil, text = "A taller pillar means more points. Watch the standings update." },
-			{ id = "Finish", advance = "next", target = nil, text = "Play with friends on a PvP pad, or practice solo on a Bot pad." },
+			{
+				id = "Welcome",
+				text = "Welcome to {game}! We will play a private practice round and uncover a hidden rule. It takes about a minute.",
+				spot = { targets = {}, dim = true, block = false, interactive = true },
+				advance = "next",
+				buttonText = "LET'S GO",
+			},
+			{
+				id = "Green",
+				text = "These GREEN cards all <b>FOLLOW</b> the secret rule.",
+				spot = { targets = { "GreenPanel" }, dim = true, block = false, interactive = false },
+				advance = "next",
+			},
+			{
+				id = "Red",
+				text = "These RED cards do <b>NOT</b> follow the secret rule.",
+				spot = { targets = { "RedPanel" }, dim = true, block = false, interactive = false },
+				advance = "next",
+			},
+			{
+				id = "Pattern",
+				text = "Find what the green cards share that the red ones don't: Car, Bicycle, Skateboard and Bus all have <b>wheels</b>. Banana, Pizza and Tree don't. So the secret rule is probably about wheels.",
+				spot = { targets = { "ExamplesPanel" }, dim = true, block = false, interactive = false },
+				advance = "next",
+			},
+			{
+				id = "Pick",
+				text = "Now pick a grid card that follows the same rule. The <b>Truck</b> has wheels just like the green cards, so it fits. Tap it!",
+				spot = { targets = { "@GuideCard" }, dim = true, block = true, interactive = true },
+				advance = "event",
+				event = "CardFocused",
+			},
+			{
+				id = "Review",
+				text = "You can choose another card with RETURN. Once you press LOCK IN, there is no way back.",
+				spot = { targets = { "ReturnButton" }, dim = true, block = false, interactive = false },
+				advance = "next",
+			},
+			{
+				id = "Lock",
+				text = "Happy with it? Press <b>LOCK IN</b> to commit your card.",
+				spot = { targets = { "LockInButton" }, dim = true, block = true, interactive = true },
+				advance = "event",
+				event = "LockSent",
+			},
+			{
+				id = "Rule",
+				text = "Now choose the rule. Every green card has wheels, so the answer is <b>Has wheels</b>.",
+				spot = { targets = { "@GuideOption" }, dim = true, block = true, interactive = true },
+				advance = "event",
+				event = "RuleSent",
+			},
+			{
+				id = "Reveal",
+				text = "Your card was {validResult} ({rarity}); your rule choice was {ruleResult}.",
+				spot = { targets = { "BadgeRow" }, dim = true, block = false, interactive = false },
+				advance = "next",
+			},
+			{
+				id = "Points",
+				text = "Points: {valid} for a correct card, COMMON +0 / UNCOMMON +{uncommon} / RARE +{rare} / LEGENDARY +{legendary}, and +{rule} for the right rule.",
+				spot = { targets = { "PointsLabel" }, dim = true, block = false, interactive = false },
+				advance = "next",
+			},
+			{
+				id = "Grow",
+				text = "A taller pillar means more points. Watch the standings grow!",
+				advance = "next",
+			},
+			{
+				id = "Finish",
+				text = "Play with friends on a PvP pad, or practice solo on a Bot pad.",
+				advance = "next",
+				buttonText = "FINISH",
+			},
 		},
 	},
 }

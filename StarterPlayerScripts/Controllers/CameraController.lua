@@ -57,6 +57,11 @@ function CameraController.OnMatchStarted(payload: {[string]: any})
 	active = true
 	cancelTween()
 	camera.CameraType = Enum.CameraType.Scriptable
+	if payload.tutorialMode == true then
+		camera.CFrame = payload.cameraCFrame
+		cameraTween = nil
+		return
+	end
 	local tweenInfo = TweenInfo.new(Config.Timing.RoundIntro, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
 	cameraTween = TweenService:Create(camera, tweenInfo, { CFrame = payload.cameraCFrame })
 	cameraTween:Play()

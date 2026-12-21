@@ -12,3 +12,5 @@ After Return every card is selectable and hoverable (also after spamming); one U
 TutorialController has no global reads/writes and every forward-referenced function is pre-declared; the freeze uses PlayerModule + ContextActionService sink + humanoid fallback and is always restored.
 
 Card focus uses a single ToLayer conversion and a pixel-based, center-anchored clone parented to FocusLayer; the card is centered in the grid stage and never overlaps the title; Return waits one frame before measuring and always ends with the clone destroyed; hint/return animate in after the card lands.
+
+- [ ] FIX 9: Validate spotlight geometry, target retry and input blocking, countdown preparation/fade timing, guided steps, and idempotent cleanup against the request; record Studio evidence before marking complete.

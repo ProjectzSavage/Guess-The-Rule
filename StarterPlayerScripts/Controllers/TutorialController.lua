@@ -1,13 +1,17 @@
-local GuiService = game:GetService("GuiService")
+local ContentProvider = game:GetService("ContentProvider")
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
+local TextService = game:GetService("TextService")
 local TweenService = game:GetService("TweenService")
 local Workspace = game:GetService("Workspace")
 
 local Config = require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("Config"))
 local TutorialController = {}
 local player = Players.LocalPlayer
+local controllerFolder = script.Parent
+local TutorialSpotlight = require(controllerFolder:WaitForChild("TutorialSpotlight"))
+local RoundUI = require(controllerFolder:WaitForChild("RoundUI"))
 
 local uiController: any = nil
 local uiAnimator: any = nil
@@ -15,78 +19,80 @@ local soundController: any = nil
 local tutorialData: {[string]: any}? = nil
 local gui: ScreenGui? = nil
 local promptFrame: GuiObject? = nil
+local confirmFrame: GuiObject? = nil
+local confirmPanel: GuiObject? = nil
+local coachFrame: GuiObject? = nil
+local fadeFrame: GuiObject? = nil
 local titleLabel: TextLabel? = nil
 local subLabel: TextLabel? = nil
 local cancelButton: GuiButton? = nil
-local confirmFrame: GuiObject? = nil
-local confirmPanel: GuiObject? = nil
-local yesButton: GuiButton? = nil
-local noButton: GuiButton? = nil
 local questionLabel: TextLabel? = nil
 local confirmBodyLabel: TextLabel? = nil
+local yesButton: GuiButton? = nil
+local noButton: GuiButton? = nil
 local progressFill: GuiObject? = nil
 local progressBaseSize: UDim2? = nil
-local coachFrame: GuiObject? = nil
 local stepLabel: TextLabel? = nil
 local coachBodyLabel: TextLabel? = nil
 local nextButton: GuiButton? = nil
 local skipButton: GuiButton? = nil
-local fadeFrame: GuiObject? = nil
-local focusLayer: GuiObject? = nil
-local lockInButton: GuiObject? = nil
+local cachedGui: {[string]: Instance} = {}
 local connections: {RBXScriptConnection} = {}
-local eventSubscriptions: {any} = {}
-local delayedThreads: {thread} = {}
+local subscriptions: {any} = {}
+local scheduledThreads: {thread} = {}
 local activeTweens: {Tween} = {}
 local warned: {[string]: boolean} = {}
+local started = false
 local initialized = false
 local enabledByGui = true
-local started = false
-local handled = false
 local active = false
 local promptActive = false
 local exiting = false
-local matchEmitted = false
 local tutorialModeSet = false
-local controlsDisabled = false
+local matchEmitted = false
 local currentState = "Idle"
 local confirmContext: string? = nil
 local flowToken = 0
+local stepToken = 0
+local preparationToken = 0
 local promptEndsAt: number? = nil
-local pausedRemaining: number? = nil
-local progressDuration = 0
-local controls: any = nil
-local characterConnection: RBXScriptConnection? = nil
-local focusLayerConnection: RBXScriptConnection? = nil
-local highlightFrame: Frame? = nil
-local highlightStroke: UIStroke? = nil
-local highlightTween: Tween? = nil
-local highlightConnection: RBXScriptConnection? = nil
-local growConnection: RBXScriptConnection? = nil
-local arenaClone: Model? = nil
-local avatarClone: Model? = nil
+local promptDuration = 0
+local coachIndex = 0
+local currentStep: {[string]: any}? = nil
+local currentStepId: string? = nil
+local selectedCardId: string? = nil
+local selectedOptionId: string? = nil
+local tutorialResult: {[string]: any}? = nil
 local localParticipants: {{[string]: any}} = {}
-local localCardsById: {[string]: {[string]: any}} = {}
-local pickedCardId: string? = nil
-local chosenOptionId: string? = nil
-local currentCoachStep: string? = nil
-local currentCoachIndex = 0
-local revealResult: {[string]: any}? = nil
-local startGeneration = 0
+local cardsById: {[string]: {[string]: any}} = {}
+local prepared: {[string]: any}? = nil
+local activeArena: Model? = nil
+local activeAvatar: Model? = nil
+local prepareCharacterConnection: RBXScriptConnection? = nil
+local focusSubscription: any = nil
+local coachMoveTween: Tween? = nil
+local coachViewportConnection: RBXScriptConnection? = nil
+local savedCoachSize: UDim2? = nil
+local savedCoachPosition: UDim2? = nil
+local savedCoachAnchor: Vector2? = nil
 local fadeBaseTransparency = 1
-local currentIntroEndsAt: number? = nil
+local promptBaseSize: UDim2? = nil
+local tutorialZeroClock: number? = nil
+local exitGeneration = 0
+local roundOptionsReady = false
+local activeOptionOrder: {{[string]: any}} = {}
+local promptTick: (number, number) -> ()
+local PrepareTutorial: (number) -> ()
+local beginTutorialAtZero: (number) -> ()
+local runPreparedTutorial: (number) -> ()
+local setStepIndex: (number) -> ()
+local advanceToEvent: (string) -> ()
+local onTutorialSend: (string, any) -> ()
 local exitTutorial: (string, boolean, boolean) -> ()
-local runTutorial: (number) -> ()
+local abortSilently: () -> ()
 local beginGrow: (number) -> ()
-local startPromptCountdown: (number, number) -> ()
-
-local function childNames(root: Instance?): string
-	if not root then return "<no parent>" end
-	local names = {}
-	for _, child in ipairs(root:GetChildren()) do table.insert(names, child.Name) end
-	table.sort(names)
-	return if #names > 0 then table.concat(names, ", ") else "<none>"
-end
+local onNextActivated: () -> ()
+local updateCoachPlacement: () -> ()
 
 local function warnOnce(key: string, message: string)
 	if warned[key] then return end
@@ -94,251 +100,145 @@ local function warnOnce(key: string, message: string)
 	warn(string.format("%s: %s", Config.Game.DisplayName, message))
 end
 
-local function findChild(root: Instance?, name: string): Instance?
-	if not root then return nil end
-	local direct = root:FindFirstChild(name)
-	if direct then return direct end
-	return root:FindFirstChild(name, true)
+local function debugTutorial(label: string)
+	if Config.Debug.Tutorial ~= true then return end
+	local elapsed = if tutorialZeroClock then os.clock() - tutorialZeroClock
+		elseif promptEndsAt then Workspace:GetServerTimeNow() - promptEndsAt
+		else 0
+	print(string.format("%s: [Tutorial +%.3fs] %s", Config.Game.DisplayName, elapsed, label))
 end
 
-local function requireObject(root: Instance?, name: string, path: string, className: string): Instance?
-	local object = findChild(root, name)
+local function childNames(parent: Instance?): string
+	if not parent then return "<parent missing>" end
+	local names = {}
+	for _, child in ipairs(parent:GetChildren()) do table.insert(names, child.Name) end
+	table.sort(names)
+	return if #names == 0 then "<none>" else table.concat(names, ", ")
+end
+
+local function findChild(parent: Instance?, name: string): Instance?
+	if not parent then return nil end
+	local direct = parent:FindFirstChild(name)
+	if direct then return direct end
+	return parent:FindFirstChild(name, true)
+end
+
+local function requireGui(parent: Instance?, name: string, path: string, className: string): Instance?
+	local object = findChild(parent, name)
 	if not object or not object:IsA(className) then
-		warnOnce("gui:" .. path, string.format("TutorialController requires %s; parent children: %s", path, childNames(root)))
+		warnOnce("gui:" .. path, string.format("TutorialController requires %s; parent children: %s", path, childNames(parent)))
 		return nil
 	end
 	return object
 end
 
-local function textObject(root: Instance?, name: string): TextLabel?
-	local object = findChild(root, name)
+local function findText(parent: Instance?, name: string): TextLabel?
+	local object = findChild(parent, name)
 	if object and object:IsA("TextLabel") then return object end
 	return nil
 end
 
-local function replaceGameName(text: string): string
-	return string.gsub(text, "{game}", Config.Game.DisplayName)
+local function setInteractable(object: GuiObject?, value: boolean)
+	if not object then return end
+	pcall(function() object.Interactable = value end)
 end
 
-local function setFrameVisible(frame: GuiObject?, visible: boolean)
+local function setButtonEnabled(button: GuiButton?, enabled: boolean)
+	if not button then return end
+	button.Active = enabled
+	button.AutoButtonColor = enabled
+	setInteractable(button, enabled)
+end
+
+local function setVisible(frame: GuiObject?, visible: boolean)
 	if frame and frame.Parent then frame.Visible = visible end
 end
 
-local function openFrame(frame: GuiObject?)
-	if not frame or not frame.Parent then return end
-	if uiAnimator and type(uiAnimator.Open) == "function" then
-		uiAnimator.Open(frame)
-	else
-		frame.Visible = true
+local function setRootZ(frame: GuiObject?, value: number)
+	if not frame then return end
+	frame.ZIndex = value
+	for _, descendant in ipairs(frame:GetDescendants()) do
+		if descendant:IsA("GuiObject") then descendant.ZIndex = value + 1 end
 	end
 end
 
-local function closeFrame(frame: GuiObject?, immediate: boolean?)
-	if not frame or not frame.Parent then return end
-	if uiAnimator and type(uiAnimator.Close) == "function" then
-		uiAnimator.Close(frame, immediate == true)
-	else
-		frame.Visible = false
+local function addTween(tween: Tween): Tween
+	table.insert(activeTweens, tween)
+	tween.Completed:Once(function()
+		local index = table.find(activeTweens, tween)
+		if index then table.remove(activeTweens, index) end
+	end)
+	return tween
+end
+
+local function cancelTweenList()
+	local pending = table.clone(activeTweens)
+	table.clear(activeTweens)
+	for _, tween in ipairs(pending) do pcall(function() tween:Cancel() end) end
+	if coachMoveTween then
+		pcall(function() coachMoveTween:Cancel() end)
+		coachMoveTween = nil
 	end
+end
+
+local function cancelScheduled()
+	local pending = table.clone(scheduledThreads)
+	table.clear(scheduledThreads)
+	for _, thread in ipairs(pending) do pcall(task.cancel, thread) end
+end
+
+local function schedule(delaySeconds: number, token: number, callback: () -> ())
+	local scheduled: thread
+	scheduled = task.delay(math.max(0, delaySeconds), function()
+		local index = table.find(scheduledThreads, scheduled)
+		if index then table.remove(scheduledThreads, index) end
+		if token ~= flowToken or not active or exiting then return end
+		local ok, failure = pcall(callback)
+		if not ok then
+			warnOnce("scheduled:error", "tutorial step callback failed: " .. tostring(failure))
+			exitTutorial("error", true, true)
+		end
+	end)
+	table.insert(scheduledThreads, scheduled)
+	return scheduled
 end
 
 local function playSound(name: string)
 	if soundController and type(soundController.Play) == "function" then soundController.Play(name) end
 end
 
-local function removeThread(threadToRemove: thread)
-	local index = table.find(delayedThreads, threadToRemove)
-	if index then table.remove(delayedThreads, index) end
+local function resolveCachedGui(name: string): Instance?
+	if not gui then return nil end
+	local cached = cachedGui[name]
+	if cached and cached.Parent then return cached end
+	local direct = gui:FindFirstChild(name)
+	local found = direct or gui:FindFirstChild(name, true)
+	if found then cachedGui[name] = found end
+	return found
 end
 
-local function schedule(delaySeconds: number, token: number, callback: () -> ())
-	local thread: thread
-	thread = task.delay(math.max(0, delaySeconds), function()
-		removeThread(thread)
-		if token ~= flowToken or not active or exiting then return end
-		local ok, failure = pcall(callback)
-		if not ok then
-			warnOnce("callback:error", "tutorial callback failed: " .. tostring(failure))
-			exitTutorial("error", true, true)
+local function cacheStepGuiReferences()
+	if not tutorialData then return end
+	for _, step in ipairs(tutorialData.Coach.Steps) do
+		local spot = step.spot
+		if spot and type(spot.targets) == "table" then
+			for _, name in ipairs(spot.targets) do
+				if type(name) == "string" and string.sub(name, 1, 1) ~= "@" then resolveCachedGui(name) end
+			end
 		end
-	end)
-	table.insert(delayedThreads, thread)
-	return thread
-end
-
-local function cancelScheduled()
-	local pending = table.clone(delayedThreads)
-	table.clear(delayedThreads)
-	for _, thread in ipairs(pending) do pcall(task.cancel, thread) end
-end
-
-local function removeTween(tween: Tween)
-	local index = table.find(activeTweens, tween)
-	if index then table.remove(activeTweens, index) end
-end
-
-local function cancelTweens()
-	local pending = table.clone(activeTweens)
-	table.clear(activeTweens)
-	for _, tween in ipairs(pending) do pcall(function() tween:Cancel() end) end
-	if highlightTween then
-		pcall(function() highlightTween:Cancel() end)
-		highlightTween = nil
 	end
 end
 
-local function addTween(tween: Tween)
-	table.insert(activeTweens, tween)
-	tween.Completed:Once(function()
-		removeTween(tween)
-	end)
-	return tween
-end
-
-local function getControls(): any
-	if controls then return controls end
-	local playerScripts = player:FindFirstChildOfClass("PlayerScripts") or player:WaitForChild("PlayerScripts", 10)
-	if not playerScripts then return nil end
-	local playerModule = playerScripts:FindFirstChild("PlayerModule") or playerScripts:WaitForChild("PlayerModule", 10)
-	if not playerModule or not playerModule:IsA("ModuleScript") then return nil end
-	local ok, module = pcall(require, playerModule)
-	if not ok or type(module) ~= "table" or type(module.GetControls) ~= "function" then return nil end
-	local controlsOk, result = pcall(module.GetControls, module)
-	if controlsOk then controls = result end
-	return controls
-end
-
-local function disableControls()
-	local currentControls = getControls()
-	if not currentControls or type(currentControls.Disable) ~= "function" then
-		warnOnce("controls:disable", "PlayerModule controls could not be disabled for the tutorial")
-		return
+local function resolveTarget(name: string): GuiObject?
+	if name == "@GuideCard" then
+		return if tutorialData then RoundUI.GetGridCard(tutorialData.GuideCardId) else nil
+	elseif name == "@GuideOption" then
+		return if tutorialData then RoundUI.GetRuleOption(tutorialData.GuideOptionId) else nil
+	elseif name == "@FocusCard" then
+		return RoundUI.GetFocusCard()
 	end
-	local ok, failure = pcall(currentControls.Disable, currentControls)
-	if ok then
-		controlsDisabled = true
-	else
-		warnOnce("controls:disable", "disabling PlayerModule controls failed: " .. tostring(failure))
-	end
-end
-
-local function restoreControls()
-	if not controlsDisabled then return end
-	controlsDisabled = false
-	if controls and type(controls.Enable) == "function" then
-		local ok, failure = pcall(controls.Enable, controls)
-		if not ok then warnOnce("controls:enable", "restoring PlayerModule controls failed: " .. tostring(failure)) end
-	end
-end
-
-local function setCancelEnabled(enabled: boolean)
-	if not cancelButton then return end
-	cancelButton.Active = enabled
-	cancelButton.AutoButtonColor = enabled
-	pcall(function() cancelButton.Interactable = enabled end)
-	cancelButton:SetAttribute("Disabled", not enabled)
-end
-
-local function setPromptText(seconds: number)
-	if titleLabel and titleLabel.Parent then
-		titleLabel.Text = string.gsub(Config.Tutorial.Text.JoinTitle, "{s}", tostring(math.max(0, seconds)))
-	end
-end
-
-local function updateProgress(remaining: number)
-	if not progressFill or not progressBaseSize then return end
-	local fraction = if progressDuration > 0 then math.clamp(remaining / progressDuration, 0, 1) else 0
-	local base = progressBaseSize
-	progressFill.Size = UDim2.new(base.X.Scale * fraction, base.X.Offset * fraction, base.Y.Scale, base.Y.Offset)
-end
-
-local function stopPromptTimer()
-	if uiController and titleLabel and type(uiController.StopTimer) == "function" then uiController.StopTimer(titleLabel) end
-	promptEndsAt = nil
-end
-
-local function connectCharacterListener()
-	if characterConnection then characterConnection:Disconnect(); characterConnection = nil end
-	characterConnection = player.CharacterAdded:Connect(function()
-		local token = flowToken
-		task.defer(function()
-			if token == flowToken and active and not exiting then disableControls() end
-		end)
-	end)
-end
-
-local function disconnectCharacterListener()
-	if characterConnection then characterConnection:Disconnect(); characterConnection = nil end
-end
-
-local function clearHighlight()
-	if highlightConnection then highlightConnection:Disconnect(); highlightConnection = nil end
-	if highlightTween then pcall(function() highlightTween:Cancel() end); highlightTween = nil end
-	if highlightFrame then highlightFrame:Destroy(); highlightFrame = nil end
-	highlightStroke = nil
-end
-
-local function targetRect(target: GuiObject): UDim2
-	local inset = Vector2.zero
-	if gui and not gui.IgnoreGuiInset then
-		local topLeft = GuiService:GetGuiInset()
-		inset = topLeft
-	end
-	local relative = target.AbsolutePosition - inset
-	return UDim2.fromOffset(relative.X, relative.Y)
-end
-
-local function updateHighlight(target: GuiObject)
-	if not highlightFrame or not highlightFrame.Parent then return end
-	highlightFrame.Position = targetRect(target)
-	highlightFrame.Size = UDim2.fromOffset(target.AbsoluteSize.X, target.AbsoluteSize.Y)
-	highlightFrame.ZIndex = math.clamp(target.ZIndex + 2, 1, 10000)
-end
-
-local function highlightTarget(name: string?)
-	clearHighlight()
-	if not name or not gui or not gui.Parent then return end
-	local target = findChild(gui, name)
-	if not target or not target:IsA("GuiObject") or not target.Visible then return end
-	local frame = Instance.new("Frame")
-	frame.Name = "TutorialCoachHighlight"
-	frame.BackgroundTransparency = 1
-	frame.BorderSizePixel = 0
-	frame.Active = false
-	pcall(function() frame.Interactable = false end)
-	frame.ZIndex = 10000
-	frame.Parent = gui
-	local stroke = Instance.new("UIStroke")
-	stroke.Name = "TutorialCoachOutline"
-	stroke.Color = Config.UI.Colors.Urgent
-	stroke.Thickness = math.max(1, Config.UI.Hover.StrokeBoost)
-	stroke.Transparency = 0.05
-	stroke.Parent = frame
-	highlightFrame = frame
-	highlightStroke = stroke
-	updateHighlight(target)
-	highlightConnection = RunService.RenderStepped:Connect(function()
-		if not target.Parent or not target.Visible or not frame.Parent then
-			clearHighlight()
-			return
-		end
-		updateHighlight(target)
-	end)
-	local pulseInfo = TweenInfo.new(Config.UI.Hover.Time, Config.UI.Hover.Style, Config.UI.Hover.Direction, -1, true)
-	highlightTween = TweenService:Create(stroke, pulseInfo, { Transparency = 0.75 })
-	highlightTween:Play()
-end
-
-local function warnCoachOverlap()
-	if not coachFrame or not lockInButton or not coachFrame.Visible or not lockInButton.Visible then return end
-	local aMin = coachFrame.AbsolutePosition
-	local aMax = aMin + coachFrame.AbsoluteSize
-	local bMin = lockInButton.AbsolutePosition
-	local bMax = bMin + lockInButton.AbsoluteSize
-	local overlap = aMin.X < bMax.X and aMax.X > bMin.X and aMin.Y < bMax.Y and aMax.Y > bMin.Y
-	if overlap then
-		warnOnce("coach-overlap", "TutorialCoach overlaps LockInButton; adjust the coach's bottom-center Studio position")
-	end
+	local candidate = resolveCachedGui(name)
+	return if candidate and candidate:IsA("GuiObject") then candidate else nil
 end
 
 local function getStepIndex(stepId: string): number?
@@ -349,94 +249,327 @@ local function getStepIndex(stepId: string): number?
 	return nil
 end
 
-local function updateStepText(step: {[string]: any}, bodyOverride: string?)
-	if not stepLabel or not coachBodyLabel or not tutorialData then return end
-	stepLabel.Text = string.format("STEP %d/%d", currentCoachIndex, #tutorialData.Coach.Steps)
-	local body = bodyOverride or step.text
-	coachBodyLabel.Text = replaceGameName(tostring(body or ""))
-	if uiAnimator and type(uiAnimator.FadeText) == "function" then
-		uiAnimator.FadeText(coachBodyLabel, coachBodyLabel.Text)
-	end
-end
-
-local function setNextButton(step: {[string]: any})
-	if not nextButton or not tutorialData then return end
-	local canAdvance = step.advance == "next"
-	nextButton.Visible = canAdvance
-	nextButton.Active = canAdvance
-	nextButton.AutoButtonColor = canAdvance
-	pcall(function() nextButton.Interactable = canAdvance end)
-	if nextButton:IsA("TextButton") then
-		nextButton.Text = if step.id == "Finish" then tutorialData.Coach.Finish else tutorialData.Coach.Next
-	end
-end
-
-local function setCurrentCoachStep(stepId: string, bodyOverride: string?, targetOverride: string?)
-	if not tutorialData or not active or exiting then return end
-	local nextIndex = getStepIndex(stepId)
-	if not nextIndex or nextIndex < currentCoachIndex then return end
-	local step = tutorialData.Coach.Steps[nextIndex]
-	currentCoachIndex = nextIndex
-	currentCoachStep = stepId
-	updateStepText(step, bodyOverride)
-	setNextButton(step)
-	highlightTarget(if targetOverride ~= nil then targetOverride else step.target)
-	playSound("TutorialStep")
-	if coachFrame and not coachFrame.Visible then openFrame(coachFrame) end
-	local token = flowToken
-	if stepId == "Examples" then
-		local introEndsAt = currentIntroEndsAt or Workspace:GetServerTimeNow()
-		schedule(introEndsAt - Workspace:GetServerTimeNow(), token, function()
-			setCurrentCoachStep("Pick", nil, nil)
-		end)
-	elseif stepId == "Focus" then
-		schedule(Config.UI.Focus.Time, token, function()
-			if currentCoachStep ~= "Focus" then return end
-			warnCoachOverlap()
-			highlightTarget("ReturnButton")
-			schedule(Config.UI.Stagger.Max, token, function()
-				if currentCoachStep == "Focus" then highlightTarget("LockInButton") end
-			end)
-		end)
-	elseif stepId == "Reveal" then
-		schedule(Config.UI.Reveal.StageDelay * 2, token, function()
-			if currentCoachStep == "Reveal" then highlightTarget("PointsLabel") end
-		end)
-	end
-	if stepId == "Welcome" then
-		schedule(Config.UI.Stagger.MobileStep, token, warnCoachOverlap)
-	end
-end
-
-local function advanceTo(stepId: string, bodyOverride: string?, targetOverride: string?)
-	local index = getStepIndex(stepId)
-	if index and index > currentCoachIndex then setCurrentCoachStep(stepId, bodyOverride, targetOverride) end
-end
-
-local function shuffleCopy(source: {{[string]: any}}): {{[string]: any}}
-	local result = table.clone(source)
-	local random = Random.new()
-	for index = #result, 2, -1 do
-		local other = random:NextInteger(1, index)
-		result[index], result[other] = result[other], result[index]
+local function resolvedSpotlightTargets(step: {[string]: any}): {any}
+	local result: {any} = {}
+	local spot = step.spot
+	if not spot or type(spot.targets) ~= "table" then return result end
+	for _, targetName in ipairs(spot.targets) do
+		local stableName = targetName
+		table.insert(result, function() return resolveTarget(stableName) end)
 	end
 	return result
 end
 
-local function sortedStandings(): {{[string]: any}}
-	local result = table.clone(localParticipants)
-	table.sort(result, function(a, b)
-		if a.Score == b.Score then return a.Id < b.Id end
-		return a.Score > b.Score
+local function substituteText(text: string): string
+	local scoring = Config.Scoring
+	local rarityName = "no rarity bonus"
+	local validResult = "not valid"
+	local ruleResult = "wrong"
+	if tutorialResult then
+		validResult = if tutorialResult.valid then "valid" else "not valid"
+		if tutorialResult.valid then
+			rarityName = string.lower(tostring(tutorialResult.rarity))
+		end
+		ruleResult = if tutorialResult.ruleCorrect then "right" else "wrong"
+	end
+	local values: {[string]: any} = {
+		game = Config.Game.DisplayName,
+		valid = scoring.Valid,
+		uncommon = scoring.Uncommon,
+		rare = scoring.Rare,
+		legendary = scoring.Legendary,
+		rule = scoring.Rule,
+		rarity = rarityName,
+		validResult = validResult,
+		ruleResult = ruleResult,
+	}
+	return string.gsub(text, "{([%w_]+)}", function(key: string)
+		local value = values[key]
+		return if value == nil then "{" .. key .. "}" else tostring(value)
 	end)
-	for rank, participant in ipairs(result) do participant.Rank = rank end
-	return result
+end
+
+local function updateProgress(remaining: number)
+	if not progressFill or not progressBaseSize then return end
+	local fraction = if promptDuration > 0 then math.clamp(remaining / promptDuration, 0, 1) else 0
+	local base = progressBaseSize
+	progressFill.Size = UDim2.new(base.X.Scale * fraction, base.X.Offset * fraction, base.Y.Scale, base.Y.Offset)
+end
+
+local function updatePromptSeconds(seconds: number)
+	if titleLabel then
+		titleLabel.Text = string.gsub(Config.Tutorial.Text.JoinTitle, "{s}", tostring(math.max(0, seconds)))
+	end
+end
+
+local function animateFade(value: number, token: number, callback: (() -> ())?)
+	local frame = fadeFrame
+	if not frame or not frame.Parent or token ~= flowToken then return end
+	frame.Visible = true
+	frame.Active = value < fadeBaseTransparency
+	setInteractable(frame, value < fadeBaseTransparency)
+	if Config.UI.Enabled ~= true or Config.UI.ReducedMotion == true or Config.Tutorial.FadeTime <= 0 then
+		frame.BackgroundTransparency = value
+		if callback and token == flowToken then callback() end
+		return
+	end
+	local tween = addTween(TweenService:Create(frame, TweenInfo.new(Config.Tutorial.FadeTime, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), { BackgroundTransparency = value }))
+	tween.Completed:Once(function(playbackState)
+		if token ~= flowToken then return end
+		if playbackState == Enum.PlaybackState.Completed then
+			if callback then callback() end
+		end
+	end)
+	tween:Play()
+end
+
+local function setFrameClosed(frame: GuiObject?)
+	if not frame then return end
+	frame.Active = false
+	setInteractable(frame, false)
+	if uiAnimator and type(uiAnimator.Close) == "function" then
+		uiAnimator.Close(frame, true)
+	else
+		frame.Visible = false
+	end
+end
+
+local function openPrompt()
+	if not promptFrame then return end
+	promptFrame.Visible = true
+	promptFrame.Active = true
+	setInteractable(promptFrame, true)
+	if uiAnimator and type(uiAnimator.Open) == "function" then uiAnimator.Open(promptFrame) end
+end
+
+local function setCountdownButtonText(button: GuiButton?, text: string)
+	if button and button:IsA("TextButton") then button.Text = text end
+end
+
+local function cancelPreparedCharacterConnection()
+	if prepareCharacterConnection then
+		prepareCharacterConnection:Disconnect()
+		prepareCharacterConnection = nil
+	end
+end
+
+local function destroyPreparedRecord(record: {[string]: any}?)
+	if not record then return end
+	record.Cancelled = true
+	cancelPreparedCharacterConnection()
+	if record.Arena and record.Arena.Parent then record.Arena:Destroy()
+	elseif record.Arena then record.Arena:Destroy() end
+	if record.ReadySignal then
+		pcall(function() record.ReadySignal:Destroy() end)
+		record.ReadySignal = nil
+	end
+end
+
+local function clearPrepared()
+	preparationToken += 1
+	local record = prepared
+	prepared = nil
+	if record and not record.Used then destroyPreparedRecord(record) end
+	cancelPreparedCharacterConnection()
+end
+
+local function makeAvatarClone(character: Model, arena: Model): Model?
+	local oldArchivable = character.Archivable
+	local clone: Model? = nil
+	local ok, failure = pcall(function()
+		character.Archivable = true
+		clone = character:Clone()
+	end)
+	pcall(function() character.Archivable = oldArchivable end)
+	if not ok or not clone then
+		warnOnce("avatar:clone", "could not clone the tutorial avatar: " .. tostring(failure))
+		return nil
+	end
+	clone.Name = "TutorialAvatar_Client"
+	for _, descendant in ipairs(clone:GetDescendants()) do
+		if descendant:IsA("Script") or descendant:IsA("LocalScript") or descendant:IsA("ModuleScript") then
+			descendant:Destroy()
+		elseif descendant:IsA("BasePart") then
+			descendant.Anchored = true
+			pcall(function() descendant.CanCollide = false end)
+			pcall(function() descendant.CanTouch = false end)
+			pcall(function() descendant.CanQuery = false end)
+		end
+	end
+	local humanoid = clone:FindFirstChildWhichIsA("Humanoid", true)
+	if humanoid then humanoid.DisplayDistanceType = Enum.HumanoidDisplayDistanceType.None end
+	clone.Parent = arena
+	return clone
+end
+
+local function placeAvatar(arena: Model, avatar: Model?)
+	if not avatar or not avatar.Parent then return end
+	local pillars = arena:FindFirstChild("Pillars")
+	local pillar = pillars and pillars:FindFirstChild("Pillar_1")
+	local rootPart = avatar:FindFirstChild("HumanoidRootPart")
+	local humanoid = avatar:FindFirstChildWhichIsA("Humanoid", true)
+	if not pillar or not pillar:IsA("BasePart") or not rootPart or not rootPart:IsA("BasePart") or not humanoid then return end
+	local position = pillar.Position + Vector3.new(0, pillar.Size.Y * 0.5 + humanoid.HipHeight + rootPart.Size.Y * 0.5, 0)
+	avatar:PivotTo(CFrame.new(position) * avatar:GetPivot().Rotation)
+end
+
+local function replacePreparedAvatar(record: {[string]: any}, character: Model)
+	if prepared ~= record or record.Cancelled or record.Used or not record.Arena then return end
+	if record.Avatar then record.Avatar:Destroy(); record.Avatar = nil end
+	if Config.Tutorial.ShowAvatar == true then
+		record.Avatar = makeAvatarClone(character, record.Arena)
+		placeAvatar(record.Arena, record.Avatar)
+	end
+end
+
+local function buildParticipants(record: {[string]: any}, pillars: Folder)
+	local botCount = math.max(0, math.floor(Config.Tutorial.BotCount))
+	local maxCount = botCount + 1
+	local participants = {
+		{ Id = "T_YOU", Name = player.DisplayName, IsBot = false, Score = 0, PillarIndex = 1 },
+	}
+	local botNames = table.clone(Config.Bots.Names)
+	local rng = Random.new()
+	for index = #botNames, 2, -1 do
+		local other = rng:NextInteger(1, index)
+		botNames[index], botNames[other] = botNames[other], botNames[index]
+	end
+	for index = 1, botCount do
+		table.insert(participants, {
+			Id = "T_B" .. tostring(index),
+			Name = botNames[index] or string.format("Bot %d", index),
+			IsBot = true,
+			Score = 0,
+			PillarIndex = index + 1,
+		})
+	end
+	for _, child in ipairs(pillars:GetChildren()) do
+		local index = tonumber(string.match(child.Name, "^Pillar_(%d+)$"))
+		if index and index > maxCount then child:Destroy() end
+	end
+	for index = 1, maxCount do
+		local part = pillars:FindFirstChild("Pillar_" .. tostring(index))
+		if not part or not part:IsA("BasePart") then
+			error(string.format("%s.Pillars.Pillar_%d is missing or not a BasePart", Config.Tutorial.ArenaName, index))
+		end
+		part.Anchored = true
+		local bottom = part.Position.Y - part.Size.Y * 0.5
+		part.Size = Vector3.new(part.Size.X, Config.Pillars.BaseHeight, part.Size.Z)
+		part.Position = Vector3.new(part.Position.X, bottom + Config.Pillars.BaseHeight * 0.5, part.Position.Z)
+		local tag = findChild(part, "NameTag")
+		local nameLabel = findText(tag, "NameLabel")
+		local scoreLabel = findText(tag, "ScoreLabel")
+		if nameLabel then nameLabel.Text = participants[index].Name end
+		if scoreLabel then scoreLabel.Text = "0" end
+	end
+	record.Participants = participants
+	record.Pillars = pillars
+end
+
+PrepareTutorial = function(token: number)
+	local record = prepared
+	if not record or record.Token ~= token or record.Cancelled then return end
+	local localArena: Model? = nil
+	local ok, failure = pcall(function()
+		local tutorialFolder = ReplicatedStorage:WaitForChild("Tutorial", Config.Tutorial.PrepareTimeout)
+		if not tutorialFolder then error("ReplicatedStorage.Tutorial did not arrive before timeout") end
+		local template = tutorialFolder:WaitForChild(Config.Tutorial.ArenaName, Config.Tutorial.PrepareTimeout)
+		if not template or not template:IsA("Model") then error("ReplicatedStorage.Tutorial." .. Config.Tutorial.ArenaName .. " is missing or not a Model") end
+		local cloneOk, cloneResult = pcall(function() return template:Clone() end)
+		if not cloneOk or not cloneResult or not cloneResult:IsA("Model") then error("could not clone " .. Config.Tutorial.ArenaName .. ": " .. tostring(cloneResult)) end
+		localArena = cloneResult
+		localArena.Name = "TutorialArena_Client_" .. tostring(player.UserId)
+		localArena.Parent = nil
+		record.Arena = localArena
+		local cameraPoint = localArena:FindFirstChild("CameraPoint", true)
+		if not cameraPoint or not cameraPoint:IsA("BasePart") then error(Config.Tutorial.ArenaName .. ".CameraPoint is missing or not a BasePart") end
+		local pillars = localArena:FindFirstChild("Pillars")
+		if not pillars or not pillars:IsA("Folder") then error(Config.Tutorial.ArenaName .. ".Pillars folder is missing") end
+		buildParticipants(record, pillars)
+		record.CameraCFrame = cameraPoint.CFrame
+		record.CardsById = {}
+		for _, card in ipairs(tutorialData.Grid) do record.CardsById[card.id] = card end
+		if Config.Tutorial.ShowAvatar == true and player.Character then
+			record.Avatar = makeAvatarClone(player.Character, localArena)
+			placeAvatar(localArena, record.Avatar)
+		end
+		record.Payloads = {
+			Green = table.clone(tutorialData.Green),
+			Red = table.clone(tutorialData.Red),
+			Grid = table.clone(tutorialData.Grid),
+			Options = table.clone(tutorialData.Options),
+		}
+	end)
+	if prepared ~= record or record.Cancelled or token ~= preparationToken then
+		if localArena then localArena:Destroy() end
+		return
+	end
+	if not ok then
+		record.Failure = tostring(failure)
+		warnOnce("prepare:failed", "tutorial prebuild failed: " .. tostring(failure))
+	end
+	record.Ready = true
+	debugTutorial(if record.Failure then "preparation failed" else "preparation ready")
+	if localArena then
+		local preloadJob = task.spawn(function()
+			local preloadOk, preloadFailure = pcall(function() ContentProvider:PreloadAsync({ localArena :: Model }) end)
+			record.Preloaded = preloadOk
+			record.PreloadFailure = if preloadOk then nil else tostring(preloadFailure)
+		end)
+		record.PreloadJob = preloadJob
+	end
+	if record.ReadySignal then record.ReadySignal:Fire() end
+end
+
+local function beginPreparation()
+	debugTutorial("preparation started")
+	preparationToken += 1
+	local token = preparationToken
+	local record = {
+		Token = token,
+		Ready = false,
+		Cancelled = false,
+		Used = false,
+		ReadySignal = Instance.new("BindableEvent"),
+	}
+	prepared = record
+	cancelPreparedCharacterConnection()
+	prepareCharacterConnection = player.CharacterAdded:Connect(function(character)
+		if prepared == record and not record.Used and not record.Cancelled then
+			task.spawn(replacePreparedAvatar, record, character)
+		end
+	end)
+	task.spawn(PrepareTutorial, token)
+end
+
+local function waitForPrepared(token: number): (boolean, string?)
+	local deadline = os.clock() + math.max(0, Config.Tutorial.PrepareTimeout)
+	while active and not exiting and token == flowToken do
+		local record = prepared
+		if record and record.Ready then
+			if record.Failure then return false, record.Failure end
+			return true, nil
+		end
+		if os.clock() >= deadline then return false, "tutorial preparation exceeded its ready timeout" end
+		task.wait(0.025)
+	end
+	return false, "tutorial start was cancelled"
+end
+
+local function sortedParticipants(): {{[string]: any}}
+	local values = table.clone(localParticipants)
+	table.sort(values, function(left, right)
+		if left.Score == right.Score then return left.Id < right.Id end
+		return left.Score > right.Score
+	end)
+	for rank, participant in ipairs(values) do participant.Rank = rank end
+	return values
 end
 
 local function emitScoreUpdate()
 	if not uiController or type(uiController.Emit) ~= "function" then return end
 	local standings = {}
-	for rank, participant in ipairs(sortedStandings()) do
+	for rank, participant in ipairs(sortedParticipants()) do
 		table.insert(standings, {
 			id = participant.Id,
 			name = participant.Name,
@@ -449,18 +582,18 @@ local function emitScoreUpdate()
 end
 
 local function scoreFor(valid: boolean, rarity: string, ruleCorrect: boolean): number
-	local score = 0
+	local points = 0
 	if valid then
-		score += Config.Scoring.Valid
-		if rarity == Config.Rarity.Uncommon then score += Config.Scoring.Uncommon
-		elseif rarity == Config.Rarity.Rare then score += Config.Scoring.Rare
-		elseif rarity == Config.Rarity.Legendary then score += Config.Scoring.Legendary end
+		points += Config.Scoring.Valid
+		if rarity == Config.Rarity.Uncommon then points += Config.Scoring.Uncommon
+		elseif rarity == Config.Rarity.Rare then points += Config.Scoring.Rare
+		elseif rarity == Config.Rarity.Legendary then points += Config.Scoring.Legendary end
 	end
-	if ruleCorrect then score += Config.Scoring.Rule end
-	return score
+	if ruleCorrect then points += Config.Scoring.Rule end
+	return points
 end
 
-local function buildResult(id: string, name: string, isBot: boolean, card: {[string]: any}, valid: boolean, rarity: string, ruleCorrect: boolean, oldTotal: number): {[string]: any}
+local function buildResult(id: string, name: string, isBot: boolean, card: {[string]: any}, valid: boolean, rarity: string, ruleCorrect: boolean): {[string]: any}
 	local points = scoreFor(valid, rarity, ruleCorrect)
 	return {
 		id = id,
@@ -473,177 +606,414 @@ local function buildResult(id: string, name: string, isBot: boolean, card: {[str
 		rarity = if valid then rarity else Config.Rarity.None,
 		ruleCorrect = ruleCorrect,
 		points = points,
-		total = oldTotal + points,
+		total = points,
 	}
 end
 
 local function resolveResults(): {{[string]: any}}
-	if not tutorialData or not pickedCardId or not chosenOptionId then return {} end
-	local chosenCard = localCardsById[pickedCardId]
-	if not chosenCard then return {} end
-	local rarity = tutorialData.RarityByCardId[pickedCardId] or Config.Rarity.None
+	if not tutorialData or not prepared and not activeArena or not selectedCardId or not selectedOptionId then return {} end
+	local cards = if activeArena then cardsById else if prepared then prepared.CardsById else {}
+	local selected = cards[selectedCardId]
+	if not selected then return {} end
+	local data = tutorialData
+	local results = {}
+	local rarity = data.RarityByCardId[selectedCardId] or Config.Rarity.None
 	local valid = rarity ~= Config.Rarity.None
-	local ruleCorrect = chosenOptionId == tutorialData.CorrectOptionId
-	local userResult = buildResult("T_YOU", player.DisplayName, false, chosenCard, valid, rarity, ruleCorrect, 0)
-	local results = { userResult }
-	for index, bot in ipairs(tutorialData.BotResults) do
-		local botCard = localCardsById[bot.gridCardId]
-		local botName = tostring(localParticipants[index + 1] and localParticipants[index + 1].Name or (Config.Bots.Names[index] or "Bot"))
-		if botCard then
-			table.insert(results, buildResult(bot.id, botName, true, botCard, bot.valid, bot.rarity, bot.ruleCorrect, 0))
+	table.insert(results, buildResult("T_YOU", player.DisplayName, false, selected, valid, rarity, selectedOptionId == data.CorrectOptionId))
+	for index, bot in ipairs(data.BotResults) do
+		local card = cards[bot.gridCardId]
+		if card then
+			local participant = localParticipants[index + 1]
+			table.insert(results, buildResult(bot.id, participant and participant.Name or (Config.Bots.Names[index] or "Bot"), true, card, bot.valid, bot.rarity, bot.ruleCorrect))
 		end
 	end
 	return results
 end
 
-local function updateParticipantScores(results: {{[string]: any}})
-	local pointsById: {[string]: number} = {}
-	for _, result in ipairs(results) do pointsById[result.id] = result.points end
+local function updateScores(results: {{[string]: any}})
+	local points: {[string]: number} = {}
+	for _, result in ipairs(results) do points[result.id] = result.points end
 	for _, participant in ipairs(localParticipants) do
-		participant.Score = pointsById[participant.Id] or participant.Score
+		participant.Score = points[participant.Id] or participant.Score
 	end
 end
 
-local function fillNameTags()
-	if not arenaClone or not tutorialData then return false end
-	local pillars = arenaClone:FindFirstChild("Pillars")
-	if not pillars then
-		warnOnce("arena:pillars", string.format("%s is missing its Pillars folder; tutorial aborted", Config.Tutorial.ArenaName))
-		return false
-	end
-	local botCount = math.max(0, math.floor(Config.Tutorial.BotCount))
-	local maxParticipants = botCount + 1
-	local botNames = table.clone(Config.Bots.Names)
-	local random = Random.new()
-	for index = #botNames, 2, -1 do
-		local other = random:NextInteger(1, index)
-		botNames[index], botNames[other] = botNames[other], botNames[index]
-	end
-	local foundPillars: {[number]: BasePart} = {}
-	for index = 1, maxParticipants do
-		local candidate = pillars:FindFirstChild("Pillar_" .. tostring(index))
-		if not candidate or not candidate:IsA("BasePart") then
-			warnOnce("arena:pillar:" .. tostring(index), string.format("%s.Pillars.Pillar_%d is missing or not a BasePart; tutorial aborted. Pillars children: %s", Config.Tutorial.ArenaName, index, childNames(pillars)))
-			return false
-		end
-		foundPillars[index] = candidate
-	end
-	for _, child in ipairs(pillars:GetChildren()) do
-		local index = tonumber(string.match(child.Name, "^Pillar_(%d+)$"))
-		if index and index > maxParticipants then child:Destroy() end
-	end
+local function currentStepTargets(step: {[string]: any}): {any}
+	return resolvedSpotlightTargets(step)
+end
 
-	local participantNames = { player.DisplayName }
-	for index = 1, botCount do
-		table.insert(participantNames, botNames[index] or string.format("Bot %d", index))
-	end
-	local baseHeight = Config.Pillars.BaseHeight
-	local participantList = {
-		{ Id = "T_YOU", Name = player.DisplayName, IsBot = false, Score = 0, PillarIndex = 1 },
+local function rectOverlaps(a: {X: number, Y: number, W: number, H: number}, b: {X: number, Y: number, W: number, H: number}): boolean
+	return a.X < b.X + b.W and a.X + a.W > b.X and a.Y < b.Y + b.H and a.Y + a.H > b.Y
+end
+
+local function targetContainsName(step: {[string]: any}, name: string): boolean
+	local spot = step.spot
+	if not spot or type(spot.targets) ~= "table" then return false end
+	return table.find(spot.targets, name) ~= nil
+end
+
+local function overlapArea(a: {X: number, Y: number, W: number, H: number}, b: {X: number, Y: number, W: number, H: number}): number
+	local width = math.max(0, math.min(a.X + a.W, b.X + b.W) - math.max(a.X, b.X))
+	local height = math.max(0, math.min(a.Y + a.H, b.Y + b.H) - math.max(a.Y, b.Y))
+	return width * height
+end
+
+updateCoachPlacement = function()
+	if not coachFrame or not coachFrame.Parent or not gui then return end
+	local spotlightRoot = gui:FindFirstChild("TutorialSpotlight")
+	if not spotlightRoot or not spotlightRoot:IsA("GuiObject") then return end
+	local viewport = spotlightRoot.AbsoluteSize
+	if viewport.X <= 0 or viewport.Y <= 0 then return end
+	local margin = math.max(0, Config.Tutorial.Coach.Margin)
+	local maxWidth = math.max(1, Config.Tutorial.Coach.MaxWidth)
+	local baseSize = savedCoachSize or coachFrame.Size
+	local wantedWidth = baseSize.X.Scale * viewport.X + baseSize.X.Offset
+	local wantedHeight = baseSize.Y.Scale * viewport.Y + baseSize.Y.Offset
+	local width = math.max(1, math.min(wantedWidth, maxWidth, viewport.X - margin * 2))
+	local height = math.max(1, math.min(wantedHeight, viewport.Y - margin * 2))
+	coachFrame.Size = UDim2.fromOffset(width, height)
+	coachFrame.AnchorPoint = Vector2.new(0.5, 0.5)
+	local hole = TutorialSpotlight.GetHoleRect()
+	local holeExpanded = if hole then {
+		X = hole.X - margin,
+		Y = hole.Y - margin,
+		W = hole.W + margin * 2,
+		H = hole.H + margin * 2,
+	} else nil
+	local candidates = {
+		{ X = (viewport.X - width) * 0.5, Y = viewport.Y - height - margin },
+		{ X = (viewport.X - width) * 0.5, Y = margin },
+		{ X = margin, Y = viewport.Y - height - margin },
+		{ X = viewport.X - width - margin, Y = viewport.Y - height - margin },
 	}
-	for index = 1, botCount do
-		table.insert(participantList, {
-			Id = "T_B" .. tostring(index),
-			Name = participantNames[index + 1],
-			IsBot = true,
-			Score = 0,
-			PillarIndex = index + 1,
-		})
+	local lockTarget = resolveTarget("LockInButton")
+	local lockRect: {X: number, Y: number, W: number, H: number}? = nil
+	if lockTarget and not targetContainsName(currentStep or {}, "LockInButton") then
+		local origin = spotlightRoot.AbsolutePosition
+		lockRect = {
+			X = lockTarget.AbsolutePosition.X - origin.X - margin,
+			Y = lockTarget.AbsolutePosition.Y - origin.Y - margin,
+			W = lockTarget.AbsoluteSize.X + margin * 2,
+			H = lockTarget.AbsoluteSize.Y + margin * 2,
+		}
 	end
-	localCardsById = {}
-	for _, card in ipairs(tutorialData.Grid) do localCardsById[card.id] = card end
-	for index, part in pairs(foundPillars) do
-		part.Anchored = true
-		local bottom = part.Position.Y - part.Size.Y * 0.5
-		part.Size = Vector3.new(part.Size.X, baseHeight, part.Size.Z)
-		part.Position = Vector3.new(part.Position.X, bottom + baseHeight * 0.5, part.Position.Z)
-		local tag = findChild(part, "NameTag")
-		local nameLabel = textObject(tag, "NameLabel")
-		local scoreLabel = textObject(tag, "ScoreLabel")
-		local participant = participantList[index]
-		if nameLabel then nameLabel.Text = participant.Name end
-		if scoreLabel then scoreLabel.Text = "0" end
+	local chosen: {X: number, Y: number}? = nil
+	local leastConflict: {X: number, Y: number}? = nil
+	local leastConflictScore = math.huge
+	for _, candidate in ipairs(candidates) do
+		local clamped = {
+			X = math.clamp(candidate.X, margin, math.max(margin, viewport.X - margin - width)),
+			Y = math.clamp(candidate.Y, margin, math.max(margin, viewport.Y - margin - height)),
+		}
+		local fits = candidate.X >= margin and candidate.Y >= margin
+			and candidate.X + width <= viewport.X - margin
+			and candidate.Y + height <= viewport.Y - margin
+		local rect = { X = clamped.X, Y = clamped.Y, W = width, H = height }
+		local clearHole = not holeExpanded or not rectOverlaps(rect, holeExpanded)
+		local clearLock = not lockRect or not rectOverlaps(rect, lockRect)
+		local conflictScore = (if holeExpanded then overlapArea(rect, holeExpanded) else 0)
+			+ (if lockRect then overlapArea(rect, lockRect) else 0)
+		if not fits then conflictScore += viewport.X * viewport.Y end
+		if conflictScore < leastConflictScore then
+			leastConflictScore = conflictScore
+			leastConflict = clamped
+		end
+		if fits and clearHole and clearLock then chosen = candidate; break end
 	end
-	localParticipants = participantList
-	return true
+	if not chosen then chosen = leastConflict or candidates[1] end
+	local x = math.clamp(chosen.X + width * 0.5, margin + width * 0.5, math.max(margin + width * 0.5, viewport.X - margin - width * 0.5))
+	local y = math.clamp(chosen.Y + height * 0.5, margin + height * 0.5, math.max(margin + height * 0.5, viewport.Y - margin - height * 0.5))
+	local position = UDim2.fromOffset(x, y)
+	if coachMoveTween then coachMoveTween:Cancel(); coachMoveTween = nil end
+	if Config.UI.Enabled == true and Config.UI.ReducedMotion ~= true and Config.Tutorial.Coach.MoveTime > 0 then
+		coachMoveTween = addTween(TweenService:Create(coachFrame, TweenInfo.new(Config.Tutorial.Coach.MoveTime, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), { Position = position }))
+		coachMoveTween:Play()
+	else
+		coachFrame.Position = position
+	end
 end
 
-local function updateAvatarPosition()
-	if not avatarClone or not avatarClone.Parent or not arenaClone then return end
-	local pillars = arenaClone:FindFirstChild("Pillars")
-	local pillar = pillars and pillars:FindFirstChild("Pillar_1")
-	local root = avatarClone:FindFirstChild("HumanoidRootPart")
-	local humanoid = avatarClone:FindFirstChildWhichIsA("Humanoid", true)
-	if not pillar or not pillar:IsA("BasePart") or not root or not root:IsA("BasePart") or not humanoid then return end
-	local position = pillar.Position + Vector3.new(0, pillar.Size.Y * 0.5 + humanoid.HipHeight + root.Size.Y * 0.5, 0)
-	local currentPivot = avatarClone:GetPivot()
-	avatarClone:PivotTo(CFrame.new(position) * currentPivot.Rotation)
+local function setNextButton(step: {[string]: any})
+	if not nextButton or not tutorialData then return end
+	local canAdvance = step.advance == "next"
+	nextButton.Visible = canAdvance
+	setButtonEnabled(nextButton, canAdvance)
+	if nextButton:IsA("TextButton") then
+		nextButton.Text = tostring(step.buttonText or (step.id == "Finish" and tutorialData.Coach.Finish or tutorialData.Coach.Next))
+	end
 end
 
-local function makeAvatarClone()
-	if Config.Tutorial.ShowAvatar ~= true or not arenaClone then return end
-	local character = player.Character
-	if not character then return end
-	local previousArchivable = character.Archivable
-	local clone: Model? = nil
-	local ok, failure = pcall(function()
-		character.Archivable = true
-		clone = character:Clone()
-	end)
-	pcall(function() character.Archivable = previousArchivable end)
-	if not ok or not clone then
-		warnOnce("avatar:clone", "could not clone the tutorial avatar: " .. tostring(failure))
+setStepIndex = function(index: number)
+	if not active or exiting or not tutorialData or index < 1 or index > #tutorialData.Coach.Steps or index <= coachIndex then return end
+	stepToken += 1
+	local currentStepToken = stepToken
+	coachIndex = index
+	currentStep = tutorialData.Coach.Steps[index]
+	currentStepId = currentStep.id
+	local step = currentStep
+	if step.id == "Pick" and tutorialData then
+		RoundUI.ScrollToCard(tutorialData.GuideCardId, false)
+	end
+	local targetsForStep = currentStepTargets(step)
+	if step.spot and step.spot.dim == true then
+		TutorialSpotlight.Show(targetsForStep, step.spot)
+	else
+		TutorialSpotlight.Hide(true)
+	end
+	if stepLabel then stepLabel.Text = string.format("STEP %d/%d", index, #tutorialData.Coach.Steps) end
+	if coachBodyLabel then
+		coachBodyLabel.RichText = true
+		coachBodyLabel.TextWrapped = true
+		local body = substituteText(tostring(step.text or ""))
+		if uiAnimator and type(uiAnimator.FadeText) == "function" then uiAnimator.FadeText(coachBodyLabel, body) else coachBodyLabel.Text = body end
+	end
+	setNextButton(step)
+	if skipButton then skipButton.Visible = true; setButtonEnabled(skipButton, true) end
+	if coachFrame then
+		coachFrame.Visible = true
+		coachFrame.Active = true
+		setInteractable(coachFrame, true)
+	end
+	playSound("TutorialStep")
+	updateCoachPlacement()
+	local camera = Workspace.CurrentCamera
+	if camera and not coachViewportConnection then
+		coachViewportConnection = camera:GetPropertyChangedSignal("ViewportSize"):Connect(function()
+			task.defer(updateCoachPlacement)
+		end)
+	end
+	if Config.Debug.Tutorial == true and step.id == "Welcome" then debugTutorial("Welcome visible") end
+	if step.advance == "event" and step.event == "CardFocused" and RoundUI.GetFocusCard() then
+		advanceToEvent("CardFocused")
+	end
+end
+
+advanceToEvent = function(eventName: string)
+	if not active or exiting or not tutorialData then return end
+	local eventStepIndex: number? = nil
+	for index, step in ipairs(tutorialData.Coach.Steps) do
+		if step.advance == "event" and step.event == eventName then eventStepIndex = index; break end
+	end
+	if not eventStepIndex then return end
+	local nextIndex = eventStepIndex + 1
+	if nextIndex > coachIndex then setStepIndex(nextIndex) end
+end
+
+local function resolveStepIndexAfterNext(step: {[string]: any}): number?
+	local index = getStepIndex(step.id)
+	if not index then return nil end
+	return index + 1
+end
+
+local function showConfirm(context: string)
+	if not confirmFrame then return end
+	confirmContext = context
+	confirmFrame.Visible = true
+	confirmFrame.Active = true
+	setInteractable(confirmFrame, true)
+	if uiAnimator and type(uiAnimator.Open) == "function" then uiAnimator.Open(confirmFrame) end
+end
+
+local function closePromptAtZero()
+	if promptFrame then
+		promptFrame.Active = false
+		setInteractable(promptFrame, false)
+		if uiAnimator and type(uiAnimator.Close) == "function" then uiAnimator.Close(promptFrame, false) else promptFrame.Visible = false end
+	end
+	if confirmFrame then
+		confirmFrame.Active = false
+		setInteractable(confirmFrame, false)
+		if uiAnimator and type(uiAnimator.Close) == "function" then uiAnimator.Close(confirmFrame, false) else confirmFrame.Visible = false end
+	end
+	if coachFrame then coachFrame.Visible = false end
+end
+
+local function finishPromptCountdown(token: number)
+	if token ~= flowToken or not active or exiting or not promptActive then return end
+	promptActive = false
+	promptEndsAt = nil
+	currentState = "Starting"
+	cancelScheduled()
+	tutorialZeroClock = os.clock()
+	debugTutorial("countdown zero")
+	beginTutorialAtZero(token)
+end
+
+local function restoreFadeFrame()
+	if not fadeFrame then return end
+	fadeFrame.BackgroundTransparency = fadeBaseTransparency
+	fadeFrame.Visible = false
+	fadeFrame.Active = false
+	setInteractable(fadeFrame, false)
+end
+
+local function destroyActiveArena()
+	if activeArena then
+		activeArena:Destroy()
+		activeArena = nil
+	end
+	activeAvatar = nil
+end
+
+local function finishExit(token: number, toastText: string?, wasRealAbort: boolean)
+	if token ~= flowToken then return end
+	if matchEmitted and uiController and type(uiController.Emit) == "function" then
+		uiController.Emit("MatchEnded", {})
+	end
+	matchEmitted = false
+	if tutorialModeSet and uiController and type(uiController.SetTutorialMode) == "function" then uiController.SetTutorialMode(false) end
+	tutorialModeSet = false
+	if activeArena then destroyActiveArena() end
+	clearPrepared()
+	cancelPreparedCharacterConnection()
+	if uiController and type(uiController.SetState) == "function" then uiController.SetState("Lobby", true) end
+	if toastText and uiController and type(uiController.Toast) == "function" then uiController.Toast(toastText) end
+	active = false
+	promptActive = false
+	exiting = false
+	currentState = "Idle"
+	confirmContext = nil
+	currentStep = nil
+	currentStepId = nil
+	coachIndex = 0
+	selectedCardId = nil
+	selectedOptionId = nil
+	tutorialResult = nil
+	localParticipants = {}
+	cardsById = {}
+	activeOptionOrder = {}
+	roundOptionsReady = false
+	TutorialSpotlight.Hide(true)
+	if coachFrame then
+		coachFrame.Active = false
+		setInteractable(coachFrame, false)
+		coachFrame.Visible = false
+		if savedCoachSize then coachFrame.Size = savedCoachSize end
+		if savedCoachPosition then coachFrame.Position = savedCoachPosition end
+		if savedCoachAnchor then coachFrame.AnchorPoint = savedCoachAnchor end
+	end
+	if coachViewportConnection then coachViewportConnection:Disconnect(); coachViewportConnection = nil end
+	restoreFadeFrame()
+	cancelTweenList()
+	if wasRealAbort then debugTutorial("real MatchStarted aborted tutorial") end
+end
+
+exitTutorial = function(reason: string, withFade: boolean, showToast: boolean)
+	if exiting then
+		if reason == "destroyed" then
+			flowToken += 1
+			stepToken += 1
+			preparationToken += 1
+			cancelScheduled()
+			cancelTweenList()
+			TutorialSpotlight.Hide(true)
+			finishExit(flowToken, nil, false)
+		else
+			TutorialSpotlight.Hide(true)
+		end
 		return
 	end
-	avatarClone = clone
-	for _, descendant in ipairs(clone:GetDescendants()) do
-		if descendant:IsA("Script") or descendant:IsA("LocalScript") or descendant:IsA("ModuleScript") then
-			descendant:Destroy()
-		elseif descendant:IsA("BasePart") then
-			descendant.Anchored = true
-			pcall(function() descendant.CanCollide = false end)
+	if not active and not prepared and not activeArena then
+		TutorialSpotlight.Hide(true)
+		return
+	end
+	exiting = true
+	active = false
+	promptActive = false
+	currentState = "Exiting"
+	flowToken += 1
+	stepToken += 1
+	preparationToken += 1
+	local token = flowToken
+	cancelScheduled()
+	cancelTweenList()
+	TutorialSpotlight.Hide(true)
+	if focusSubscription and type(focusSubscription.Disconnect) == "function" then focusSubscription:Disconnect(); focusSubscription = nil end
+	if promptFrame then promptFrame.Active = false; setInteractable(promptFrame, false) end
+	if confirmFrame then confirmFrame.Active = false; setInteractable(confirmFrame, false) end
+	if coachFrame then coachFrame.Active = false; setInteractable(coachFrame, false) end
+	if skipButton then setButtonEnabled(skipButton, false) end
+	if nextButton then setButtonEnabled(nextButton, false) end
+	if uiController and type(uiController.SetTutorialMode) == "function" and tutorialModeSet then uiController.SetTutorialMode(false) end
+	tutorialModeSet = false
+	for _, frame in ipairs({ promptFrame, confirmFrame, coachFrame }) do
+		if frame then
+			if uiAnimator and type(uiAnimator.Close) == "function" then uiAnimator.Close(frame, true) else frame.Visible = false end
 		end
 	end
-	local humanoid = clone:FindFirstChildWhichIsA("Humanoid", true)
-	if humanoid then humanoid.DisplayDistanceType = Enum.HumanoidDisplayDistanceType.None end
-	clone.Name = "TutorialAvatar_Client"
-	clone.Parent = arenaClone
-	updateAvatarPosition()
+	local toast: string? = nil
+	if showToast then
+		if reason == "skipped" then toast = Config.Tutorial.Text.Skipped
+		elseif reason == "finished" then toast = "Step on a pad to play"
+		elseif reason == "prepareFailed" then toast = "Tutorial could not start. Please try again."
+		else toast = string.format("%s tutorial ended. Step on a pad to play", Config.Game.DisplayName) end
+	end
+	if withFade and fadeFrame and fadeFrame.Parent then
+		fadeFrame.BackgroundTransparency = fadeBaseTransparency
+		fadeFrame.Visible = true
+		fadeFrame.Active = true
+		setInteractable(fadeFrame, true)
+		animateFade(0, token, function() finishExit(token, toast, reason == "realAbort") end)
+	else
+		finishExit(token, toast, reason == "realAbort")
+	end
 end
 
-local function cloneLocalArena(): (boolean, CFrame?)
-	local tutorialFolder = ReplicatedStorage:WaitForChild("Tutorial", 5)
-	if not tutorialFolder then
-		warnOnce("arena:folder", string.format("ReplicatedStorage.Tutorial is missing; available ReplicatedStorage children: %s", childNames(ReplicatedStorage)))
-		return false, nil
-	end
-	local template = tutorialFolder:WaitForChild(Config.Tutorial.ArenaName, 5)
-	if not template or not template:IsA("Model") then
-		warnOnce("arena:template", string.format("ReplicatedStorage.Tutorial.%s is missing or not a Model; Tutorial children: %s", Config.Tutorial.ArenaName, childNames(tutorialFolder)))
-		return false, nil
-	end
-	local ok, cloneOrFailure = pcall(function() return template:Clone() end)
-	if not ok or not cloneOrFailure or not cloneOrFailure:IsA("Model") then
-		warnOnce("arena:clone", "could not clone " .. Config.Tutorial.ArenaName .. ": " .. tostring(cloneOrFailure))
-		return false, nil
-	end
-	arenaClone = cloneOrFailure
-	arenaClone.Name = "TutorialArena_Client_" .. tostring(player.UserId)
-	arenaClone.Parent = Workspace
-	local cameraPoint = arenaClone:FindFirstChild("CameraPoint", true)
-	if not cameraPoint or not cameraPoint:IsA("BasePart") then
-		warnOnce("arena:camera", string.format("%s.CameraPoint is missing or not a BasePart; arena children: %s", Config.Tutorial.ArenaName, childNames(arenaClone)))
-		return false, nil
-	end
-	if not fillNameTags() then return false, nil end
-	makeAvatarClone()
-	return true, cameraPoint.CFrame
+abortSilently = function()
+	if active or prepared then exitTutorial("realAbort", false, false) end
 end
 
-local function buildParticipantsPayload(): {{[string]: any}}
-	local payload = {}
+local function onCancelPrompt()
+	if not active or not promptActive or currentState ~= "Prompt" then return end
+	currentState = "PromptConfirm"
+	setButtonEnabled(cancelButton, false)
+	if questionLabel then questionLabel.Text = Config.Tutorial.Text.ConfirmQuestion end
+	if confirmBodyLabel then confirmBodyLabel.Text = Config.Tutorial.Text.ConfirmBody end
+	showConfirm("Prompt")
+end
+
+local function onConfirmNo()
+	if not active or not confirmContext then return end
+	local context = confirmContext
+	confirmContext = nil
+	setFrameClosed(confirmFrame)
+	if context == "Prompt" and currentState == "PromptConfirm" then
+		currentState = "Prompt"
+		setButtonEnabled(cancelButton, true)
+	elseif context == "Tutorial" and currentState == "Running" and coachFrame then
+		coachFrame.Visible = true
+	end
+end
+
+local function onConfirmYes()
+	if not active or not confirmContext then return end
+	local context = confirmContext
+	confirmContext = nil
+	if context == "Prompt" and currentState ~= "PromptConfirm" then return end
+	if context == "Tutorial" and currentState ~= "Running" then return end
+	exitTutorial("skipped", context == "Tutorial", true)
+end
+
+local function onSkipTutorial()
+	if not active or exiting or currentState ~= "Running" then return end
+	if confirmBodyLabel then confirmBodyLabel.Text = Config.Tutorial.Text.ConfirmBody end
+	showConfirm("Tutorial")
+end
+
+local function prepareHighlightTargetEvent(state: string, cardId: string?)
+	if not active or exiting then return end
+	if state == "Focused" then
+		if cardId then selectedCardId = cardId end
+		advanceToEvent("CardFocused")
+	elseif state == "Locking" then
+		advanceToEvent("LockSent")
+	end
+end
+
+local function payloadParticipants(): {{[string]: any}}
+	local result = {}
 	for _, participant in ipairs(localParticipants) do
-		table.insert(payload, {
+		table.insert(result, {
 			id = participant.Id,
 			name = participant.Name,
 			userId = if participant.Id == "T_YOU" then player.UserId else nil,
@@ -651,88 +1021,203 @@ local function buildParticipantsPayload(): {{[string]: any}}
 			score = participant.Score,
 		})
 	end
-	return payload
+	return result
 end
 
-local function validGridCard(cardId: any): boolean
-	return type(cardId) == "string" and localCardsById[cardId] ~= nil
-end
-
-local function emitRuleOptions(cardId: string, token: number)
-	if not active or exiting or token ~= flowToken or not tutorialData or not uiController then return end
-	local card = localCardsById[cardId]
-	if not card then return end
-	pickedCardId = cardId
-	local options = shuffleCopy(tutorialData.Options)
-	uiController.Emit("RuleOptions", {
-		options = options,
-		endsAt = Workspace:GetServerTimeNow() + Config.Tutorial.NoTimeout,
-		lockedCard = table.clone(card),
+local function finishReadyStart(token: number)
+	if token ~= flowToken or not active or exiting then return end
+	local ready, failure = waitForPrepared(token)
+	if not ready then
+		warnOnce("prepare:late", tostring(failure))
+		exitTutorial("prepareFailed", false, true)
+		return
+	end
+	local record = prepared
+	if not record or not record.Arena or not record.CameraCFrame then
+		exitTutorial("prepareFailed", false, true)
+		return
+	end
+	local arena = record.Arena :: Model
+	arena.Parent = Workspace
+	record.Used = true
+	activeArena = arena
+	activeAvatar = record.Avatar
+	localParticipants = record.Participants
+	cardsById = record.CardsById
+	activeOptionOrder = record.Payloads.Options
+	cancelPreparedCharacterConnection()
+	prepared = nil
+	if record.ReadySignal then record.ReadySignal:Destroy(); record.ReadySignal = nil end
+	debugTutorial("arena parented")
+	if uiController and type(uiController.SetTutorialMode) == "function" then
+		uiController.SetTutorialMode(true, onTutorialSend, abortSilently)
+		tutorialModeSet = true
+	end
+	if not uiController or type(uiController.Emit) ~= "function" then error("UIController.Emit is unavailable") end
+	matchEmitted = true
+	uiController.Emit("MatchStarted", {
+		mode = "Bots",
+		arenaName = "Tutorial",
+		cameraCFrame = record.CameraCFrame,
+		tutorialMode = true,
+		totalRounds = 1,
+		you = "T_YOU",
+		participants = payloadParticipants(),
 	})
-	advanceTo("Rule")
+	emitScoreUpdate()
+	debugTutorial("MatchStarted emitted")
+	local function welcome()
+		if token ~= flowToken or not active or exiting then return end
+		currentState = "Running"
+		setStepIndex(1)
+	end
+	animateFade(fadeBaseTransparency, token, function()
+		if fadeFrame then
+			fadeFrame.Visible = false
+			fadeFrame.Active = false
+			setInteractable(fadeFrame, false)
+		end
+		welcome()
+	end)
 end
 
-local function onTutorialSend(name: string, payload: any)
-	if not active or exiting or not tutorialData then return end
-	local token = flowToken
-	if name == "LockCard" then
-		local cardId = if type(payload) == "table" then payload.cardId else nil
-		if not validGridCard(cardId) then
-			uiController.Emit("CardLockAck", { ok = false })
-			return
-		end
-		pickedCardId = cardId
-		uiController.Emit("CardLockAck", { ok = true, cardId = cardId })
-		emitRuleOptions(cardId, token)
-	elseif name == "SubmitRule" then
-		local optionId = if type(payload) == "table" then payload.optionId else nil
-		local optionIsValid = false
-		for _, option in ipairs(tutorialData.Options) do
-			if option.id == optionId then optionIsValid = true; break end
-		end
-		if not optionIsValid then
-			uiController.Emit("RuleLockAck", { ok = false })
-			return
-		end
-		chosenOptionId = optionId
-		uiController.Emit("RuleLockAck", { ok = true, optionId = optionId })
-		schedule(Config.UI.Stagger.Step, token, function()
-			local results = resolveResults()
-			if #results == 0 then
-				exitTutorial("error", true, false)
-				return
-			end
-			updateParticipantScores(results)
-			revealResult = results[1]
-			uiController.Emit("RoundReveal", {
-				round = 1,
-				isPractice = false,
-				ruleText = tutorialData.RuleText,
-				correctOptionId = tutorialData.CorrectOptionId,
-				results = results,
-				endsAt = Workspace:GetServerTimeNow() + Config.Tutorial.NoTimeout,
-			})
-			local body = string.format("Your card was %s (%s); your rule was %s. You earned %d points.",
-				if revealResult.valid then "valid" else "not valid",
-				tostring(revealResult.rarity),
-				if revealResult.ruleCorrect then "correct" else "incorrect",
-				revealResult.points)
-			advanceTo("Reveal", body, "BadgeRow")
-		end)
+runPreparedTutorial = function(token: number)
+	if token ~= flowToken or not active or exiting then return end
+	if not fadeFrame or not fadeFrame.Parent then
+		exitTutorial("prepareFailed", false, true)
+		return
+	end
+	debugTutorial("fade started")
+	fadeFrame.Visible = true
+	fadeFrame.BackgroundTransparency = fadeBaseTransparency
+	fadeFrame.Active = true
+	setInteractable(fadeFrame, true)
+	animateFade(0, token, function()
+		if token == flowToken and active and not exiting then finishReadyStart(token) end
+	end)
+end
+
+beginTutorialAtZero = function(token: number)
+	if token ~= flowToken or not active or exiting then return end
+	task.spawn(runPreparedTutorial, token)
+end
+
+local function setupStepEventListeners()
+	if focusSubscription and type(focusSubscription.Disconnect) == "function" then focusSubscription:Disconnect() end
+	focusSubscription = nil
+	if type(RoundUI.OnFocusChanged) == "function" then
+		focusSubscription = RoundUI.OnFocusChanged(prepareHighlightTargetEvent)
 	end
 end
 
-local function onNextActivated()
-	if not active or exiting or not currentCoachStep or not tutorialData then return end
-	local stepIndex = getStepIndex(currentCoachStep)
-	local step = if stepIndex then tutorialData.Coach.Steps[stepIndex] else nil
-	if not step or step.advance ~= "next" then return end
-	if currentCoachStep == "Welcome" then
-		local token = flowToken
-		local now = Workspace:GetServerTimeNow()
-		local introEndsAt = now + Config.Tutorial.IntroSeconds
+local function renderPromptTickLater(endsAt: number, token: number)
+	if token ~= flowToken or not active or not promptActive or promptEndsAt ~= endsAt then return end
+	local remaining = math.max(0, endsAt - Workspace:GetServerTimeNow())
+	if remaining <= 0 then return end
+	local now = Workspace:GetServerTimeNow()
+	local delaySeconds = math.max(0.025, math.min(remaining, math.floor(now) + 1 - now))
+	schedule(delaySeconds, token, function()
+		promptTick(endsAt, token)
+	end)
+end
+
+promptTick = function(endsAt: number, token: number)
+	if token ~= flowToken or not active or not promptActive or promptEndsAt ~= endsAt then return end
+	local remaining = math.max(0, endsAt - Workspace:GetServerTimeNow())
+	updatePromptSeconds(math.ceil(remaining))
+	updateProgress(remaining)
+	renderPromptTickLater(endsAt, token)
+end
+
+local function startPrompt()
+	if not initialized or not enabledByGui or active or Config.Tutorial.Enabled ~= true then return end
+	if player:GetAttribute("InMatch") == true then return end
+	if uiController and type(uiController.GetState) == "function" and uiController.GetState() ~= "Lobby" then return end
+	flowToken += 1
+	local token = flowToken
+	active = true
+	promptActive = true
+	exiting = false
+	tutorialZeroClock = nil
+	currentState = "Prompt"
+	confirmContext = nil
+	coachIndex = 0
+	currentStep = nil
+	currentStepId = nil
+	selectedCardId = nil
+	selectedOptionId = nil
+	tutorialResult = nil
+	setCountdownButtonText(cancelButton, Config.Tutorial.Text.Cancel)
+	setCountdownButtonText(yesButton, Config.Tutorial.Text.Yes)
+	setCountdownButtonText(noButton, Config.Tutorial.Text.No)
+	if titleLabel then titleLabel.Text = string.gsub(Config.Tutorial.Text.JoinTitle, "{s}", tostring(Config.Tutorial.JoinCountdown)) end
+	if subLabel then subLabel.Text = Config.Tutorial.Text.JoinSub end
+	if questionLabel then questionLabel.Text = Config.Tutorial.Text.ConfirmQuestion end
+	if confirmBodyLabel then confirmBodyLabel.Text = Config.Tutorial.Text.ConfirmBody end
+	if progressFill and progressBaseSize then progressFill.Size = UDim2.new(0, 0, progressBaseSize.Y.Scale, progressBaseSize.Y.Offset) end
+	setButtonEnabled(cancelButton, true)
+	if skipButton and tutorialData then setCountdownButtonText(skipButton, tutorialData.Coach.Skip) end
+	TutorialSpotlight.Hide(true)
+	if uiController and type(uiController.SetTutorialMode) == "function" then
+		uiController.SetTutorialMode(true, nil, abortSilently)
+		tutorialModeSet = true
+	end
+	openPrompt()
+	setupStepEventListeners()
+	local duration = math.max(0, Config.Tutorial.JoinCountdown)
+	local endsAt = Workspace:GetServerTimeNow() + duration
+	promptDuration = duration
+	promptEndsAt = endsAt
+	beginPreparation()
+	promptTick(endsAt, token)
+	schedule(duration, token, function() finishPromptCountdown(token) end)
+end
+
+beginGrow = function(token: number)
+	if token ~= flowToken or not active or exiting then return end
+	TutorialSpotlight.Hide(true)
+	if uiController and type(uiController.SetState) == "function" then uiController.SetState("Grow") end
+	emitScoreUpdate()
+	local arena = activeArena
+	local pillars = arena and arena:FindFirstChild("Pillars")
+	if not pillars or not pillars:IsA("Folder") then
+		exitTutorial("error", true, true)
+		return
+	end
+	local remaining = 0
+	local completed = false
+	local function finishGrowth()
+		if completed or token ~= flowToken or not active or exiting then return end
+		completed = true
+		setStepIndex((getStepIndex("Grow") or coachIndex) )
+	end
+	for _, participant in ipairs(localParticipants) do
+		local pillar = pillars:FindFirstChild("Pillar_" .. tostring(participant.PillarIndex))
+		if pillar and pillar:IsA("BasePart") then
+			local bottom = pillar.Position.Y - pillar.Size.Y * 0.5
+			local height = math.clamp(Config.Pillars.BaseHeight + participant.Score * Config.Pillars.StudsPerPoint, Config.Pillars.BaseHeight, Config.Pillars.MaxHeight)
+			local targetSize = Vector3.new(pillar.Size.X, height, pillar.Size.Z)
+			local targetCFrame = CFrame.new(pillar.Position.X, bottom + height * 0.5, pillar.Position.Z) * pillar.CFrame.Rotation
+			remaining += 1
+			local tween = addTween(TweenService:Create(pillar, TweenInfo.new(Config.Pillars.GrowTime, Config.UI.Open.Style, Config.UI.Open.Direction), { Size = targetSize, CFrame = targetCFrame }))
+			tween.Completed:Once(function(playbackState)
+				if playbackState ~= Enum.PlaybackState.Completed then return end
+				remaining -= 1
+				if remaining <= 0 then finishGrowth() end
+			end)
+			tween:Play()
+		end
+	end
+	if remaining == 0 then finishGrowth()
+	else schedule(Config.Pillars.GrowTime + 0.15, token, finishGrowth) end
+end
+
+onNextActivated = function()
+	if not active or exiting or not currentStep or currentStep.advance ~= "next" then return end
+	if currentStep.id == "Welcome" then
+		if not uiController or type(uiController.Emit) ~= "function" then return end
+		local introEndsAt = Workspace:GetServerTimeNow() + Config.Tutorial.IntroSeconds
 		local pickEndsAt = introEndsAt + Config.Tutorial.NoTimeout
-		currentIntroEndsAt = introEndsAt
 		uiController.Emit("RoundStart", {
 			round = 1,
 			totalRounds = 1,
@@ -743,102 +1228,147 @@ local function onNextActivated()
 			introEndsAt = introEndsAt,
 			pickEndsAt = pickEndsAt,
 		})
-		advanceTo("Examples")
-	elseif currentCoachStep == "Reveal" then
+		setStepIndex(2)
+	elseif currentStep.id == "Points" then
 		beginGrow(flowToken)
-	elseif currentCoachStep == "Grow" then
-		advanceTo("Finish")
-	elseif currentCoachStep == "Finish" then
+	elseif currentStep.id == "Finish" then
 		exitTutorial("finished", true, true)
+	else
+		local nextIndex = resolveStepIndexAfterNext(currentStep)
+		if nextIndex then setStepIndex(nextIndex) end
 	end
 end
 
-local function showConfirm(context: string)
-	if not active or not confirmFrame then return end
-	confirmContext = context
-	if confirmFrame:IsA("GuiObject") then confirmFrame.Visible = true end
-	openFrame(confirmFrame)
-end
-
-local function onCancelPrompt()
-	if not active or currentState ~= "Prompt" then return end
-	currentState = "PromptConfirm"
-	setCancelEnabled(false)
-	if Config.Tutorial.PauseCountdownOnConfirm == true and promptEndsAt then
-		pausedRemaining = math.max(0, promptEndsAt - Workspace:GetServerTimeNow())
-		stopPromptTimer()
-	end
-	showConfirm("Prompt")
-end
-
-local function onConfirmNo()
-	if not active or not confirmContext then return end
-	local context = confirmContext
-	confirmContext = nil
-	closeFrame(confirmFrame)
-	if context == "Prompt" and currentState == "PromptConfirm" then
-		currentState = "Prompt"
-		setCancelEnabled(true)
-		if Config.Tutorial.PauseCountdownOnConfirm == true and pausedRemaining then
-			local remaining = pausedRemaining
-			pausedRemaining = nil
-			startPromptCountdown(Workspace:GetServerTimeNow() + remaining, flowToken)
+onTutorialSend = function(name: string, payload: any)
+	if not active or exiting or not tutorialData or not uiController then return end
+	if name == "LockCard" then
+		local cardId = if type(payload) == "table" then payload.cardId else nil
+		if type(cardId) ~= "string" or not cardsById[cardId] then
+			uiController.Emit("CardLockAck", { ok = false })
+			return
 		end
-	elseif context == "Tutorial" and currentState == "Running" then
-		openFrame(coachFrame)
-	end
-end
-
-local function onConfirmYes()
-	if not active or not confirmContext then return end
-	local context = confirmContext
-	confirmContext = nil
-	if context == "Prompt" then
-		exitTutorial("skipped", false, true)
-	else
-		exitTutorial("skipped", true, true)
-	end
-end
-
-local function refreshProgress(seconds: number)
-	if not promptEndsAt then return end
-	local remaining = math.max(0, promptEndsAt - Workspace:GetServerTimeNow())
-	setPromptText(seconds)
-	updateProgress(remaining)
-	playSound("Tick")
-end
-
-local function runFallbackPromptTimer(endsAt: number, token: number)
-	local function tick()
-		if token ~= flowToken or not active or exiting or promptEndsAt ~= endsAt then return end
-		local remaining = math.max(0, endsAt - Workspace:GetServerTimeNow())
-		local seconds = math.ceil(remaining)
-		refreshProgress(seconds)
-		if remaining <= 0 then beginTutorial(token); return end
-		local waitTime = math.min(Config.UI.Stagger.MobileStep, remaining)
-		schedule(waitTime, token, tick)
-	end
-	tick()
-end
-
-startPromptCountdown = function(endsAt: number, token: number)
-	promptEndsAt = endsAt
-	progressDuration = math.max(0, endsAt - Workspace:GetServerTimeNow())
-	if progressFill and progressBaseSize then
-		progressFill.Size = UDim2.new(0, 0, progressBaseSize.Y.Scale, progressBaseSize.Y.Offset)
-	end
-	if uiController and titleLabel and type(uiController.StartTimer) == "function" then
-		uiController.StartTimer(titleLabel, endsAt, {
-			Pulse = false,
-			Format = function(seconds: number) return string.gsub(Config.Tutorial.Text.JoinTitle, "{s}", tostring(math.max(0, seconds))) end,
-			OnTick = refreshProgress,
-			OnDone = function()
-				if token == flowToken and active and promptEndsAt == endsAt then beginTutorial(token) end
-			end,
+		selectedCardId = cardId
+		uiController.Emit("CardLockAck", { ok = true, cardId = cardId })
+		local card = cardsById[cardId]
+		uiController.Emit("RuleOptions", {
+			options = table.clone(activeOptionOrder),
+			endsAt = Workspace:GetServerTimeNow() + Config.Tutorial.NoTimeout,
+			lockedCard = table.clone(card),
 		})
-	else
-		runFallbackPromptTimer(endsAt, token)
+		advanceToEvent("LockSent")
+	elseif name == "SubmitRule" then
+		local optionId = if type(payload) == "table" then payload.optionId else nil
+		local validOption = false
+		for _, option in ipairs(tutorialData.Options) do
+			if option.id == optionId then validOption = true; break end
+		end
+		if not validOption then
+			uiController.Emit("RuleLockAck", { ok = false })
+			return
+		end
+		selectedOptionId = optionId
+		uiController.Emit("RuleLockAck", { ok = true, optionId = optionId })
+		local results = resolveResults()
+		if #results == 0 then
+			exitTutorial("error", true, true)
+			return
+		end
+		updateScores(results)
+		tutorialResult = results[1]
+		uiController.Emit("RoundReveal", {
+			round = 1,
+			isPractice = false,
+			ruleText = tutorialData.RuleText,
+			correctOptionId = tutorialData.CorrectOptionId,
+			results = results,
+			endsAt = Workspace:GetServerTimeNow() + Config.Tutorial.NoTimeout,
+		})
+		advanceToEvent("RuleSent")
 	end
+end
+
+local function initializeReferences(screenGui: ScreenGui): boolean
+	gui = screenGui
+	promptFrame = if findChild(gui, "TutorialPrompt") and findChild(gui, "TutorialPrompt"):IsA("GuiObject") then findChild(gui, "TutorialPrompt") :: GuiObject else nil
+	confirmFrame = if findChild(gui, "TutorialConfirm") and findChild(gui, "TutorialConfirm"):IsA("GuiObject") then findChild(gui, "TutorialConfirm") :: GuiObject else nil
+	coachFrame = if findChild(gui, "TutorialCoach") and findChild(gui, "TutorialCoach"):IsA("GuiObject") then findChild(gui, "TutorialCoach") :: GuiObject else nil
+	fadeFrame = if findChild(gui, "TutorialFade") and findChild(gui, "TutorialFade"):IsA("GuiObject") then findChild(gui, "TutorialFade") :: GuiObject else nil
+	if not promptFrame then warnOnce("gui:TutorialPrompt", "TutorialPrompt is missing; ScreenGui children: " .. childNames(gui)) end
+	if not confirmFrame then warnOnce("gui:TutorialConfirm", "TutorialConfirm is missing; ScreenGui children: " .. childNames(gui)) end
+	if not coachFrame then warnOnce("gui:TutorialCoach", "TutorialCoach is missing; ScreenGui children: " .. childNames(gui)) end
+	if not fadeFrame then warnOnce("gui:TutorialFade", "TutorialFade is missing; ScreenGui children: " .. childNames(gui)) end
+	if not promptFrame or not confirmFrame or not coachFrame or not fadeFrame then return false end
+
+	titleLabel = requireGui(promptFrame, "TitleLabel", "TutorialPrompt.TitleLabel", "TextLabel") :: TextLabel?
+	cancelButton = requireGui(promptFrame, "CancelButton", "TutorialPrompt.CancelButton", "GuiButton") :: GuiButton?
+	confirmPanel = requireGui(confirmFrame, "Panel", "TutorialConfirm.Panel", "GuiObject") :: GuiObject?
+	questionLabel = findText(confirmPanel, "QuestionLabel")
+	confirmBodyLabel = findText(confirmPanel, "BodyLabel")
+	yesButton = requireGui(confirmPanel, "YesButton", "TutorialConfirm.Panel.YesButton", "GuiButton") :: GuiButton?
+	noButton = requireGui(confirmPanel, "NoButton", "TutorialConfirm.Panel.NoButton", "GuiButton") :: GuiButton?
+	stepLabel = requireGui(coachFrame, "StepLabel", "TutorialCoach.StepLabel", "TextLabel") :: TextLabel?
+	coachBodyLabel = requireGui(coachFrame, "BodyLabel", "TutorialCoach.BodyLabel", "TextLabel") :: TextLabel?
+	nextButton = requireGui(coachFrame, "NextButton", "TutorialCoach.NextButton", "GuiButton") :: GuiButton?
+	skipButton = requireGui(coachFrame, "SkipButton", "TutorialCoach.SkipButton", "GuiButton") :: GuiButton?
+	if not titleLabel or not cancelButton or not yesButton or not noButton or not stepLabel or not coachBodyLabel or not nextButton or not skipButton then return false end
+
+	subLabel = findText(promptFrame, "SubLabel")
+	local progress = findChild(promptFrame, "ProgressFill")
+	progressFill = if progress and progress:IsA("GuiObject") then progress else nil
+	if progressFill then progressBaseSize = progressFill.Size end
+	fadeBaseTransparency = fadeFrame.BackgroundTransparency
+	savedCoachSize = coachFrame.Size
+	savedCoachPosition = coachFrame.Position
+	savedCoachAnchor = coachFrame.AnchorPoint
+	if coachFrame.Parent ~= gui then coachFrame.Parent = gui end
+	if gui.ZIndexBehavior ~= Enum.ZIndexBehavior.Sibling then
+		warnOnce("gui:zindex", "GuessTheRuleGui.ZIndexBehavior should be Sibling for tutorial overlay ordering")
+	end
+	setRootZ(promptFrame, Config.Tutorial.ZIndex.Prompt)
+	setRootZ(coachFrame, Config.Tutorial.ZIndex.Coach)
+	setRootZ(confirmFrame, Config.Tutorial.ZIndex.Confirm)
+	setRootZ(fadeFrame, Config.Tutorial.ZIndex.Fade)
+	TutorialSpotlight.Init(gui)
+	cacheStepGuiReferences()
+	for _, button in ipairs({ cancelButton, yesButton, noButton, nextButton, skipButton }) do
+		if button and uiAnimator and type(uiAnimator.BindButton) == "function" then uiAnimator.BindButton(button) end
+	end
+	setFrameClosed(promptFrame)
+	setFrameClosed(confirmFrame)
+	setFrameClosed(coachFrame)
+	setVisible(fadeFrame, false)
+	fadeFrame.Active = false
+	setInteractable(fadeFrame, false)
+	if confirmFrame then confirmFrame.Active = true end
+	setCountdownButtonText(cancelButton, Config.Tutorial.Text.Cancel)
+	setCountdownButtonText(yesButton, Config.Tutorial.Text.Yes)
+	setCountdownButtonText(noButton, Config.Tutorial.Text.No)
+	if skipButton and tutorialData then setCountdownButtonText(skipButton, tutorialData.Coach.Skip) end
+	table.insert(connections, cancelButton.Activated:Connect(onCancelPrompt))
+	table.insert(connections, yesButton.Activated:Connect(onConfirmYes))
+	table.insert(connections, noButton.Activated:Connect(onConfirmNo))
+	table.insert(connections, nextButton.Activated:Connect(onNextActivated))
+	table.insert(connections, skipButton.Activated:Connect(onSkipTutorial))
+	if coachFrame then
+		coachViewportConnection = nil
+	end
+	return true
+end
+
+local function loadTutorialData(): boolean
+	local module = controllerFolder:FindFirstChild("TutorialData")
+	if not module or not module:IsA("ModuleScript") then
+		warnOnce("data:missing", "TutorialData ModuleScript is missing; Controllers children: " .. childNames(controllerFolder))
+		return false
+	end
+	local ok, result = pcall(require, module)
+	if not ok or type(result) ~= "table" or type(result.Coach) ~= "table" or type(result.Coach.Steps) ~= "table" then
+		warnOnce("data:load", "TutorialData could not be loaded: " .. tostring(result))
+		return false
+	end
+	tutorialData = result
+	activeOptionOrder = result.Options
+	return true
 end
 
 function TutorialController.SetDependencies(controller: any, animator: any, sounds: any)
@@ -847,409 +1377,45 @@ function TutorialController.SetDependencies(controller: any, animator: any, soun
 	soundController = sounds
 end
 
-local function closePromptAndConfirm()
-	stopPromptTimer()
-	closeFrame(promptFrame, true)
-	closeFrame(confirmFrame, true)
-	closeFrame(coachFrame, true)
-	if fadeFrame then
-		fadeFrame.Active = false
-		pcall(function() fadeFrame.Interactable = false end)
-		fadeFrame.Visible = false
-		fadeFrame.BackgroundTransparency = fadeBaseTransparency
-	end
-end
-
-local function finishExit(token: number, toastText: string?, emitEnded: boolean)
-	if token ~= flowToken then return end
-	if emitEnded and matchEmitted and uiController and type(uiController.Emit) == "function" then
-		uiController.Emit("MatchEnded", {})
-	end
-	matchEmitted = false
-	if tutorialModeSet and uiController and type(uiController.SetTutorialMode) == "function" then
-		uiController.SetTutorialMode(false)
-	end
-	tutorialModeSet = false
-	clearHighlight()
-	cancelTweens()
-	if growConnection then growConnection:Disconnect(); growConnection = nil end
-	if arenaClone then arenaClone:Destroy(); arenaClone = nil end
-	avatarClone = nil
-	disconnectCharacterListener()
-	restoreControls()
-	setFrameVisible(promptFrame, false)
-	setFrameVisible(confirmFrame, false)
-	setFrameVisible(coachFrame, false)
-	if uiController and type(uiController.SetState) == "function" then uiController.SetState("Lobby", true) end
-	if toastText and uiController and type(uiController.Toast) == "function" then uiController.Toast(toastText) end
-	active = false
-	promptActive = false
-	exiting = false
-	currentState = "Idle"
-	confirmContext = nil
-	currentCoachStep = nil
-	currentCoachIndex = 0
-	pickedCardId = nil
-	chosenOptionId = nil
-	revealResult = nil
-	localParticipants = {}
-	localCardsById = {}
-	if fadeFrame and fadeFrame.Parent then
-		if toastText then
-			fadeFrame.Visible = true
-			fadeFrame.BackgroundTransparency = 0
-			fadeFrame.Active = true
-			local fadeIn = addTween(TweenService:Create(fadeFrame, TweenInfo.new(math.max(0, Config.Tutorial.FadeTime)), { BackgroundTransparency = fadeBaseTransparency }))
-			fadeIn:Play()
-			fadeIn.Completed:Once(function()
-				removeTween(fadeIn)
-				if token == flowToken and fadeFrame and fadeFrame.Parent then
-					fadeFrame.Visible = false
-					fadeFrame.Active = false
-					pcall(function() fadeFrame.Interactable = false end)
-				end
-			end)
-		else
-			fadeFrame.Visible = false
-			fadeFrame.BackgroundTransparency = fadeBaseTransparency
-		end
-	end
-end
-
-exitTutorial = function(reason: string, withFade: boolean, showToast: boolean)
-	if exiting then return end
-	if not active and currentState == "Idle" then return end
-	exiting = true
-	active = false
-	promptActive = false
-	currentState = "Exiting"
-	flowToken += 1
-	local token = flowToken
-	cancelScheduled()
-	stopPromptTimer()
-	closePromptAndConfirm()
-	clearHighlight()
-	cancelTweens()
-	if growConnection then growConnection:Disconnect(); growConnection = nil end
-	if uiController and type(uiController.SetState) == "function" then uiController.SetState("Lobby", true) end
-	local toastText: string? = nil
-	if showToast then
-		if reason == "skipped" then toastText = Config.Tutorial.Text.Skipped
-		elseif reason == "finished" then toastText = "Step on a pad to play"
-		else toastText = string.format("%s tutorial ended. Step on a pad to play", Config.Game.DisplayName) end
-	end
-	if withFade and fadeFrame and fadeFrame.Parent then
-		fadeFrame.Visible = true
-		fadeFrame.Active = true
-		pcall(function() fadeFrame.Interactable = true end)
-		fadeFrame.BackgroundTransparency = fadeBaseTransparency
-		local fadeOut = addTween(TweenService:Create(fadeFrame, TweenInfo.new(math.max(0, Config.Tutorial.FadeTime)), { BackgroundTransparency = 0 }))
-		fadeOut:Play()
-		fadeOut.Completed:Once(function(playbackState)
-			removeTween(fadeOut)
-			if token ~= flowToken then return end
-			if playbackState == Enum.PlaybackState.Completed then finishExit(token, toastText, true)
-			else finishExit(token, toastText, true) end
-		end)
-	else
-		finishExit(token, toastText, true)
-	end
-end
-
-local function abortSilently()
-	if not active or exiting then return end
-	exitTutorial("aborted", false, false)
-end
-
-local function beginTutorial(token: number)
-	if token ~= flowToken or not active or exiting or currentState == "Running" then return end
-	currentState = "Running"
-	promptActive = false
-	stopPromptTimer()
-	setCancelEnabled(true)
-	closeFrame(promptFrame)
-	closeFrame(confirmFrame)
-	connectCharacterListener()
-	disableControls()
-	if uiController and type(uiController.SetTutorialMode) == "function" then
-		uiController.SetTutorialMode(true, onTutorialSend, abortSilently)
-		tutorialModeSet = true
-	end
-	task.spawn(function()
-		local ok, failure = pcall(runTutorial, token)
-		if not ok and token == flowToken and active then
-			warnOnce("run:error", string.format("tutorial flow failed: %s", tostring(failure)))
-			exitTutorial("error", true, true)
-		end
-	end)
-end
-
-runTutorial = function(token: number)
-	if not active or token ~= flowToken then return end
-	if not fadeFrame or not fadeFrame.Parent then error("TutorialFade is missing") end
-	fadeFrame.Visible = true
-	fadeFrame.Active = true
-	pcall(function() fadeFrame.Interactable = true end)
-	fadeFrame.BackgroundTransparency = fadeBaseTransparency
-	local fadeOut = addTween(TweenService:Create(fadeFrame, TweenInfo.new(math.max(0, Config.Tutorial.FadeTime)), { BackgroundTransparency = 0 }))
-	fadeOut:Play()
-	fadeOut.Completed:Wait()
-	removeTween(fadeOut)
-	if token ~= flowToken or not active then return end
-
-	local arenaOk, cameraCFrame = cloneLocalArena()
-	if not arenaOk or not cameraCFrame then
-		exitTutorial("error", false, true)
-		return
-	end
-	if not uiController or type(uiController.Emit) ~= "function" then error("UIController.Emit is unavailable") end
-	matchEmitted = true
-	uiController.Emit("MatchStarted", {
-		mode = "Bots",
-		arenaName = "Tutorial",
-		cameraCFrame = cameraCFrame,
-		totalRounds = 1,
-		you = "T_YOU",
-		participants = buildParticipantsPayload(),
-	})
-	emitScoreUpdate()
-	if token ~= flowToken or not active then return end
-	local fadeIn = addTween(TweenService:Create(fadeFrame, TweenInfo.new(math.max(0, Config.Tutorial.FadeTime)), { BackgroundTransparency = fadeBaseTransparency }))
-	fadeIn:Play()
-	fadeIn.Completed:Wait()
-	removeTween(fadeIn)
-	if token ~= flowToken or not active then return end
-	fadeFrame.Visible = false
-	fadeFrame.Active = false
-	pcall(function() fadeFrame.Interactable = false end)
-	currentState = "Running"
-	setCurrentCoachStep("Welcome")
-end
-
-local function stepSkipTutorial()
-	if not active or exiting or currentState ~= "Running" then return end
-	if confirmBodyLabel then confirmBodyLabel.Text = Config.Tutorial.Text.ConfirmBody end
-	showConfirm("Tutorial")
-end
-
-local function onFocusLayerChanged()
-	if not active or exiting or not focusLayer or not focusLayer.Visible then return end
-	advanceTo("Focus")
-end
-
-local function startPrompt()
-	if not initialized or not enabledByGui or handled or active or Config.Tutorial.Enabled ~= true then return end
-	if player:GetAttribute("InMatch") == true then handled = true; return end
-	if not uiController or type(uiController.GetState) ~= "function" or uiController.GetState() ~= "Lobby" then handled = true; return end
-	flowToken += 1
-	local token = flowToken
-	active = true
-	promptActive = true
-	exiting = false
-	currentState = "Prompt"
-	handled = true
-	pausedRemaining = nil
-	confirmContext = nil
-	if titleLabel then titleLabel.Text = string.gsub(Config.Tutorial.Text.JoinTitle, "{s}", tostring(Config.Tutorial.JoinCountdown)) end
-	if subLabel then subLabel.Text = Config.Tutorial.Text.JoinSub end
-	if questionLabel then questionLabel.Text = Config.Tutorial.Text.ConfirmQuestion end
-	if confirmBodyLabel then confirmBodyLabel.Text = Config.Tutorial.Text.ConfirmBody end
-	if cancelButton and cancelButton:IsA("TextButton") then cancelButton.Text = Config.Tutorial.Text.Cancel end
-	if yesButton and yesButton:IsA("TextButton") then yesButton.Text = Config.Tutorial.Text.Yes end
-	if noButton and noButton:IsA("TextButton") then noButton.Text = Config.Tutorial.Text.No end
-	if progressFill and progressBaseSize then progressFill.Size = UDim2.new(0, 0, progressBaseSize.Y.Scale, progressBaseSize.Y.Offset) end
-	connectCharacterListener()
-	disableControls()
-	if uiController and type(uiController.SetTutorialMode) == "function" then
-		uiController.SetTutorialMode(true, nil, abortSilently)
-		tutorialModeSet = true
-	end
-	openFrame(promptFrame)
-	startPromptCountdown(Workspace:GetServerTimeNow() + math.max(0, Config.Tutorial.JoinCountdown), token)
-end
-
-beginGrow = function(token: number)
-	if not active or exiting or token ~= flowToken then return end
-	if uiController and type(uiController.SetState) == "function" then uiController.SetState("Grow") end
-	emitScoreUpdate()
-	local pillarsFolder = arenaClone and arenaClone:FindFirstChild("Pillars")
-	if not pillarsFolder then
-		exitTutorial("error", true, true)
-		return
-	end
-	local tweenInfo = TweenInfo.new(math.max(0, Config.Pillars.GrowTime), Config.UI.Open.Style, Config.UI.Open.Direction)
-	local remaining = #localParticipants
-	local growthFinished = false
-	local function finishGrowth()
-		if growthFinished or token ~= flowToken or not active then return end
-		growthFinished = true
-		if growConnection then growConnection:Disconnect(); growConnection = nil end
-		cancelScheduled()
-		for _, participant in ipairs(localParticipants) do
-			local part = pillarsFolder:FindFirstChild("Pillar_" .. tostring(participant.PillarIndex))
-			local tag = part and findChild(part, "NameTag")
-			local scoreLabel = textObject(tag, "ScoreLabel")
-			if scoreLabel then scoreLabel.Text = tostring(participant.Score) end
-		end
-		advanceTo("Grow")
-	end
-	if avatarClone then growConnection = RunService.Heartbeat:Connect(updateAvatarPosition) end
-	if remaining == 0 then finishGrowth(); return end
-	for _, participant in ipairs(localParticipants) do
-		local pillar = pillarsFolder:FindFirstChild("Pillar_" .. tostring(participant.PillarIndex))
-		if not pillar or not pillar:IsA("BasePart") then
-			remaining -= 1
-			continue
-		end
-		local bottom = pillar.Position.Y - pillar.Size.Y * 0.5
-		local height = math.clamp(Config.Pillars.BaseHeight + participant.Score * Config.Pillars.StudsPerPoint, Config.Pillars.BaseHeight, Config.Pillars.MaxHeight)
-		local targetSize = Vector3.new(pillar.Size.X, height, pillar.Size.Z)
-		local targetCFrame = CFrame.new(pillar.Position.X, bottom + height * 0.5, pillar.Position.Z) * pillar.CFrame.Rotation
-		local tween = addTween(TweenService:Create(pillar, tweenInfo, { Size = targetSize, CFrame = targetCFrame }))
-		tween.Completed:Once(function(playbackState)
-			removeTween(tween)
-			if playbackState ~= Enum.PlaybackState.Completed then return end
-			remaining -= 1
-			if remaining <= 0 then finishGrowth() end
-		end)
-		tween:Play()
-	end
-	schedule(Config.Pillars.GrowTime + Config.UI.Stagger.Max, token, finishGrowth)
-end
-
-
 function TutorialController.Init(screenGui: ScreenGui)
-	for _, connection in ipairs(connections) do connection:Disconnect() end
-	table.clear(connections)
-	for _, subscription in ipairs(eventSubscriptions) do
-		if subscription and type(subscription.Disconnect) == "function" then subscription:Disconnect() end
-	end
-	table.clear(eventSubscriptions)
+	TutorialController.Destroy()
 	gui = screenGui
 	initialized = true
-	local dataModule = script.Parent:WaitForChild("TutorialData", 5)
-	if not dataModule or not dataModule:IsA("ModuleScript") then
-		warnOnce("data:missing", string.format("TutorialData ModuleScript is missing; Controllers children: %s", childNames(script.Parent)))
-		enabledByGui = false
-		return
-	end
-	local dataOk, dataResult = pcall(require, dataModule)
-	if not dataOk or type(dataResult) ~= "table" then
-		warnOnce("data:require", "TutorialData could not be loaded: " .. tostring(dataResult))
-		enabledByGui = false
-		return
-	end
-	tutorialData = dataResult
-
-	local promptCandidate = findChild(gui, "TutorialPrompt")
-	promptFrame = if promptCandidate and promptCandidate:IsA("GuiObject") then promptCandidate else nil
-	local confirmCandidate = findChild(gui, "TutorialConfirm")
-	confirmFrame = if confirmCandidate and confirmCandidate:IsA("GuiObject") then confirmCandidate else nil
-	local coachCandidate = findChild(gui, "TutorialCoach")
-	coachFrame = if coachCandidate and coachCandidate:IsA("GuiObject") then coachCandidate else nil
-
-	local title = requireObject(promptFrame, "TitleLabel", "TutorialPrompt.TitleLabel", "TextLabel")
-	local cancel = requireObject(promptFrame, "CancelButton", "TutorialPrompt.CancelButton", "GuiButton")
-	local panel = requireObject(confirmFrame, "Panel", "TutorialConfirm.Panel", "GuiObject")
-	local yes = requireObject(panel, "YesButton", "TutorialConfirm.Panel.YesButton", "GuiButton")
-	local no = requireObject(panel, "NoButton", "TutorialConfirm.Panel.NoButton", "GuiButton")
-	local coachStep = requireObject(coachFrame, "StepLabel", "TutorialCoach.StepLabel", "TextLabel")
-	local coachBody = requireObject(coachFrame, "BodyLabel", "TutorialCoach.BodyLabel", "TextLabel")
-	local next = requireObject(coachFrame, "NextButton", "TutorialCoach.NextButton", "GuiButton")
-	local skip = requireObject(coachFrame, "SkipButton", "TutorialCoach.SkipButton", "GuiButton")
-	if not promptFrame then warnOnce("gui:TutorialPrompt", string.format("TutorialPrompt is missing; ScreenGui children: %s", childNames(gui))) end
-	if not confirmFrame then warnOnce("gui:TutorialConfirm", string.format("TutorialConfirm is missing; ScreenGui children: %s", childNames(gui))) end
-	if not coachFrame then warnOnce("gui:TutorialCoach", string.format("TutorialCoach is missing; ScreenGui children: %s", childNames(gui))) end
-	local fadeCandidate = findChild(gui, "TutorialFade")
-	fadeFrame = if fadeCandidate and fadeCandidate:IsA("GuiObject") then fadeCandidate else nil
-	if not title or not cancel or not panel or not yes or not no or not coachStep or not coachBody or not next or not skip or not fadeFrame then
-		if not fadeFrame then warnOnce("gui:TutorialFade", string.format("TutorialFade is missing; ScreenGui children: %s", childNames(gui))) end
-		enabledByGui = false
-		return
-	end
-
-	titleLabel = title :: TextLabel
-	cancelButton = cancel :: GuiButton
-	confirmPanel = panel :: GuiObject
-	yesButton = yes :: GuiButton
-	noButton = no :: GuiButton
-	stepLabel = coachStep :: TextLabel
-	coachBodyLabel = coachBody :: TextLabel
-	nextButton = next :: GuiButton
-	skipButton = skip :: GuiButton
-	subLabel = textObject(promptFrame, "SubLabel")
-	questionLabel = textObject(confirmPanel, "QuestionLabel")
-	confirmBodyLabel = textObject(confirmPanel, "BodyLabel")
-	local progressCandidate = findChild(promptFrame, "ProgressFill")
-	progressFill = if progressCandidate and progressCandidate:IsA("GuiObject") then progressCandidate else nil
-	if progressFill then
-		progressBaseSize = progressFill.Size
-		if uiAnimator and type(uiAnimator.SnapshotDesign) == "function" then uiAnimator.SnapshotDesign(progressFill) end
-	end
-	fadeBaseTransparency = fadeFrame.BackgroundTransparency
-	if uiAnimator and type(uiAnimator.SnapshotDesign) == "function" then uiAnimator.SnapshotDesign(fadeFrame) end
-	fadeFrame.Visible = false
-	fadeFrame.Active = false
-	pcall(function() fadeFrame.Interactable = false end)
-	focusLayer = (findChild(gui, "FocusLayer") :: any)
-	lockInButton = (findChild(gui, "LockInButton") :: any)
-	if focusLayer and focusLayer:IsA("GuiObject") then
-		focusLayerConnection = focusLayer:GetPropertyChangedSignal("Visible"):Connect(onFocusLayerChanged)
-		table.insert(connections, focusLayerConnection)
-	end
-	for _, button in ipairs({ cancelButton, yesButton, noButton, nextButton, skipButton }) do
-		if uiAnimator and type(uiAnimator.BindButton) == "function" then uiAnimator.BindButton(button) end
-	end
-	setCancelEnabled(true)
-	setFrameVisible(promptFrame, false)
-	setFrameVisible(confirmFrame, false)
-	setFrameVisible(coachFrame, false)
-	setFrameVisible(fadeFrame, false)
-	if confirmFrame then confirmFrame.Active = true end
-	if yesButton:IsA("TextButton") then yesButton.Text = Config.Tutorial.Text.Yes end
-	if noButton:IsA("TextButton") then noButton.Text = Config.Tutorial.Text.No end
-	if cancelButton:IsA("TextButton") then cancelButton.Text = Config.Tutorial.Text.Cancel end
-	if skipButton:IsA("TextButton") then skipButton.Text = tutorialData.Coach.Skip end
-	if nextButton:IsA("TextButton") then nextButton.Text = tutorialData.Coach.Next end
-	table.insert(connections, cancelButton.Activated:Connect(onCancelPrompt))
-	table.insert(connections, yesButton.Activated:Connect(onConfirmYes))
-	table.insert(connections, noButton.Activated:Connect(onConfirmNo))
-	table.insert(connections, nextButton.Activated:Connect(onNextActivated))
-	table.insert(connections, skipButton.Activated:Connect(stepSkipTutorial))
-	table.insert(connections, script.Destroying:Connect(function() TutorialController.Destroy() end))
-
-	if uiController and type(uiController.Listen) == "function" then
-		for _, remoteName in ipairs({ "PadStatus", "BotSetup", "MatchStarted" }) do
-			local subscription = uiController.Listen(remoteName, function(payload: any, isReal: boolean)
-				if not isReal or not promptActive then return end
-				if remoteName == "MatchStarted" then
-					abortSilently()
-				elseif remoteName == "PadStatus" and type(payload) == "table" and payload.state ~= "Hidden" then
-					abortSilently()
-				elseif remoteName == "BotSetup" and type(payload) == "table" and payload.show == true then
-					abortSilently()
-				end
+	started = false
+	enabledByGui = loadTutorialData()
+	if not enabledByGui then return end
+	if not initializeReferences(screenGui) then enabledByGui = false; return end
+	setupStepEventListeners()
+	local currentUi = uiController
+	if currentUi and type(currentUi.SetTutorialMode) == "function" then currentUi.SetTutorialMode(false) end
+	for _, remoteName in ipairs({ "MatchStarted", "PadStatus", "BotSetup" }) do
+		if currentUi and type(currentUi.Listen) == "function" then
+			local subscription = currentUi.Listen(remoteName, function(payload: any, isReal: boolean)
+				if not isReal or not active then return end
+				if remoteName == "MatchStarted" then abortSilently()
+				elseif remoteName == "PadStatus" and type(payload) == "table" and payload.state ~= "Hidden" then abortSilently()
+				elseif remoteName == "BotSetup" and type(payload) == "table" and payload.show == true then abortSilently() end
 			end, { TutorialSafety = true })
-			if subscription then table.insert(eventSubscriptions, subscription) end
+			if subscription then table.insert(subscriptions, subscription) end
 		end
 	end
+	table.insert(connections, screenGui:GetPropertyChangedSignal("Enabled"):Connect(function()
+		if not screenGui.Enabled and (active or prepared) then exitTutorial("disabled", false, false) end
+	end))
+	table.insert(connections, script.Destroying:Connect(function() TutorialController.Destroy() end))
 end
 
 function TutorialController.Start()
 	if started then return end
 	started = true
-	if not initialized or not enabledByGui or Config.Tutorial.Enabled ~= true then handled = true; return end
-	startGeneration += 1
-	local generation = startGeneration
+	if not initialized or not enabledByGui or Config.Tutorial.Enabled ~= true then return end
+	local generation = flowToken
 	task.spawn(function()
 		if not game:IsLoaded() then game.Loaded:Wait() end
-		if generation ~= startGeneration or not initialized then return end
-		while not player.Character do
-			player.CharacterAdded:Wait()
-			if generation ~= startGeneration or not initialized then return end
-		end
-		task.wait(math.max(0, Config.Tutorial.StartDelay))
-		if generation == startGeneration and initialized then startPrompt() end
+		if generation ~= flowToken or not initialized then return end
+		task.delay(math.max(0, Config.Tutorial.StartDelay), function()
+			if generation == flowToken and initialized and not active then startPrompt() end
+		end)
 	end)
 end
 
@@ -1258,18 +1424,26 @@ function TutorialController.IsRunning(): boolean
 end
 
 function TutorialController.Destroy()
-	startGeneration += 1
-	if active or exiting then exitTutorial("destroyed", false, false) end
-	cancelScheduled()
-	stopPromptTimer()
+	if active or prepared or exiting then
+		exitTutorial("destroyed", false, false)
+	else
+		TutorialSpotlight.Hide(true)
+		clearPrepared()
+	end
+	started = false
+	initialized = false
 	for _, connection in ipairs(connections) do connection:Disconnect() end
 	table.clear(connections)
-	for _, subscription in ipairs(eventSubscriptions) do
+	for _, subscription in ipairs(subscriptions) do
 		if subscription and type(subscription.Disconnect) == "function" then subscription:Disconnect() end
 	end
-	table.clear(eventSubscriptions)
+	table.clear(subscriptions)
+	if focusSubscription and type(focusSubscription.Disconnect) == "function" then focusSubscription:Disconnect(); focusSubscription = nil end
+	if coachViewportConnection then coachViewportConnection:Disconnect(); coachViewportConnection = nil end
+	cancelScheduled()
+	cancelTweenList()
+	TutorialSpotlight.Destroy()
 	gui = nil
-	initialized = false
 end
 
 return TutorialController
