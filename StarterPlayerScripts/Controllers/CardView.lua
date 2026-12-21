@@ -440,8 +440,10 @@ function CardView.Create(cardDTO: {[string]: any}, parent: Instance, options: {[
 	end
 
 	local function applyPointerScale(animate: boolean)
+		if focusClone or not alive(card) or not card:IsDescendantOf(parent) then return end
 		local state = scaleStates[card]
-		if not state then return end
+		local scale = if state then alive(state.Scale) else nil
+		if not state or not scale or not scale:IsA("UIScale") or not scale:IsDescendantOf(card) then return end
 		state.Factors.Hover = if hovered then Config.UI.Hover.Scale else 1
 		state.Factors.Press = if pressed then Config.UI.Press.Scale else 1
 		CardView.ApplyScale(card, animate, if pressed then Config.UI.Press.Time else Config.UI.Hover.Time)

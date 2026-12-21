@@ -275,6 +275,34 @@ local function resolveGuiObject(parent: Instance?, name: string, path: string): 
 	return nil
 end
 
+
+local function ensureReturnButtonClass(candidate: Instance?, parent: Instance?): GuiButton?
+	if not candidate or not candidate:IsA("GuiObject") or not parent then return nil end
+	if candidate:IsA("TextButton") or candidate:IsA("ImageButton") then return candidate end
+	local button: GuiButton = if candidate:IsA("ImageLabel") then Instance.new("ImageButton") else Instance.new("TextButton")
+	button.Name = candidate.Name
+	for _, property in ipairs({ "AnchorPoint", "Position", "Size", "Rotation", "Visible", "ZIndex", "LayoutOrder", "BackgroundColor3", "BackgroundTransparency", "BorderColor3", "BorderMode", "BorderSizePixel", "ClipsDescendants", "AutomaticSize", "SizeConstraint" }) do
+		pcall(function() (button :: any)[property] = (candidate :: any)[property] end)
+	end
+	if candidate:IsA("ImageLabel") and button:IsA("ImageButton") then
+		for _, property in ipairs({ "Image", "ImageColor3", "ImageTransparency", "ImageRectOffset", "ImageRectSize", "ResampleMode", "ScaleType", "SliceCenter", "SliceScale", "TileSize" }) do
+			pcall(function() (button :: any)[property] = (candidate :: any)[property] end)
+		end
+	elseif candidate:IsA("TextLabel") and button:IsA("TextButton") then
+		for _, property in ipairs({ "Text", "Font", "FontFace", "TextSize", "TextColor3", "TextTransparency", "TextScaled", "TextWrapped", "RichText", "TextStrokeColor3", "TextStrokeTransparency", "TextXAlignment", "TextYAlignment" }) do
+			pcall(function() (button :: any)[property] = (candidate :: any)[property] end)
+		end
+	end
+	for name, value in pairs(candidate:GetAttributes()) do pcall(function() button:SetAttribute(name, value) end) end
+	for _, child in ipairs(candidate:GetChildren()) do child.Parent = button end
+	button.Parent = parent
+	button.Active = true
+	button.Interactable = true
+	button.AutoButtonColor = false
+	button:SetAttribute("UIAnimatorSkipBind", true)
+	candidate:Destroy()
+	return button
+end
 local function resolveFocusReferences(root: ScreenGui)
 	local matchHud = root:FindFirstChild("MatchHUD")
 	local roundScreenCandidate = matchHud and matchHud:FindFirstChild("RoundScreen")
@@ -315,8 +343,8 @@ local function resolveFocusReferences(root: ScreenGui)
 		end
 	end
 	local returnCandidate = focusLayer and (focusLayer:FindFirstChild("ReturnButton") or (roundScreen and roundScreen:FindFirstChild("ReturnButton")))
-	returnButton = if returnCandidate and returnCandidate:IsA("GuiButton") then returnCandidate else nil
-	if not returnButton then warnMissingGui("GuessTheRuleGui.MatchHUD.RoundScreen.FocusLayer.ReturnButton (direct child)", focusLayer) end
+	returnButton = ensureReturnButtonClass(returnCandidate, focusLayer or (returnCandidate and returnCandidate.Parent))
+	if not returnButton then warnMissingGui("GuessTheRuleGui.MatchHUD.RoundScreen.FocusLayer.ReturnButton (TextButton/ImageButton)", focusLayer) end
 	if returnButton and returnButton.Parent ~= focusLayer and focusLayer then returnButton.Parent = focusLayer end
 	local hintCandidate = focusLayer and (focusLayer:FindFirstChild("FocusHint") or (roundScreen and roundScreen:FindFirstChild("FocusHint")))
 	focusHint = if hintCandidate and hintCandidate:IsA("GuiObject") then hintCandidate else nil
@@ -535,7 +563,7 @@ end
 local function setFocusLayerInput(enabled: boolean)
 	if not focusLayer then return end
 	focusLayer.Active = false
-	setInteractable(focusLayer, false)
+	setInteractable(focusLayer, enabled)
 	if returnButton then
 		returnButton.Active = enabled and returnButton.Visible
 		setInteractable(returnButton, enabled and returnButton.Visible)
@@ -814,11 +842,62 @@ local function clearGridPointerStates()
 	end
 end
 
+
+local function ensureFocusedReturnButton()
+	if not returnButton or not returnButton.Parent then return end
+	ensureFocusAncestorsVisible(returnButton)
+	returnButton.Visible = true
+	returnButton.Active = true
+	setInteractable(returnButton, true)
+	local highestZIndex = 0
+	if focusLayer then
+		for _, descendant in ipairs(focusLayer:GetDescendants()) do
+			if descendant:IsA("GuiObject") and descendant ~= returnButton and not descendant:IsDescendantOf(returnButton) then
+				highestZIndex = math.max(highestZIndex, descendant.ZIndex)
+			end
+		end
+		focusLayer.Active = false
+		setInteractable(focusLayer, true)
+	end
+	returnButton.ZIndex = math.clamp(highestZIndex + 1, 1, 10000)
+	local ancestor = returnButton.Parent
+	while ancestor do
+		if ancestor:IsA("GuiObject") then setInteractable(ancestor, true) end
+		if ancestor == gui then break end
+		ancestor = ancestor.Parent
+	end
+end
+
+local function debugFocusedReturnButton()
+	if Config.Debug.CardFocus ~= true or not returnButton then return end
+	local interactable = "<unavailable>"
+	pcall(function() interactable = tostring(returnButton.Interactable) end)
+	print(string.format("%s: [Return] button ClassName=%s Active=%s Interactable=%s Visible=%s ZIndex=%d AbsPos=%s AbsSize=%s", Config.Game.DisplayName, returnButton.ClassName, tostring(returnButton.Active), interactable, tostring(returnButton.Visible), returnButton.ZIndex, tostring(returnButton.AbsolutePosition), tostring(returnButton.AbsoluteSize)))
+	local ancestor = returnButton.Parent
+	while ancestor do
+		local visible, active, ancestorInteractable, zIndex = "n/a", "n/a", "n/a", "n/a"
+		if ancestor:IsA("GuiObject") then
+			visible = tostring(ancestor.Visible)
+			active = tostring(ancestor.Active)
+			zIndex = tostring(ancestor.ZIndex)
+			pcall(function() ancestorInteractable = tostring(ancestor.Interactable) end)
+		elseif ancestor:IsA("ScreenGui") then
+			visible = tostring(ancestor.Enabled)
+		end
+		print(string.format("%s: [Return] ancestor name=%s ClassName=%s Visible=%s Active=%s Interactable=%s ZIndex=%s", Config.Game.DisplayName, ancestor.Name, ancestor.ClassName, visible, active, ancestorInteractable, zIndex))
+		if ancestor == gui then break end
+		ancestor = ancestor.Parent
+	end
+end
 local function transitionFocusState(nextState: string, cardId: string?)
 	if focusState == nextState and (nextState ~= "Focused" or focusedCardId == cardId) then return end
 	local previous = focusState
 	focusState = nextState
 	focusedCardId = if nextState == "Focused" then cardId else nil
+	if nextState == "Focused" then
+		ensureFocusedReturnButton()
+		debugFocusedReturnButton()
+	end
 	debugCardFocus(string.format("%s->%s card=%s", previous, nextState, cardId or selectedCardId or "none"))
 	if nextState ~= "Browsing" then clearGridPointerStates() end
 	if focusClone and focusLayer and (nextState == "Focused" or nextState == "Browsing" or nextState == "Locking" or nextState == "Returning") then
@@ -1491,20 +1570,21 @@ focusCard = function(view: any, dto: {[string]: any})
 end
 
 returnFocusedCard = function()
-	if focusState ~= "Focused" or not focusClone or not focusedView then return end
+	if focusState ~= "Focused" then return end
+	transitionFocusState("Returning", focusedCardId)
 	local clone = focusClone
 	local view = focusedView
 	local cloneGui = cardGui(clone)
 	local original = cardGui(view)
-	if not cloneGui or not original or not focusLayer then
-		if failFocusToSelection then failFocusToSelection() end
+	if not clone or not view or not cloneGui or not original or not focusLayer then
+		focusBusy = false
+		if clearFocus then clearFocus() elseif failFocusToSelection then failFocusToSelection() end
 		return
 	end
 	focusBusy = true
 	focusToken += 1
 	local token = focusToken
 	cancelFocusAnimations()
-	transitionFocusState("Returning", focusedCardId)
 	setButtonEnabled(lockInButton, false)
 	if focusDim then createFocusTween(focusDim, { BackgroundTransparency = 1 }, Config.UI.Focus.ReturnTime, Enum.EasingDirection.InOut, token, nil) end
 	setFocusControlsVisible(false, true)
@@ -1810,48 +1890,50 @@ local function bindFocusControls()
 		returnButton.Active = false
 		setInteractable(returnButton, false)
 		local boundReturn = returnButton
-		if Config.Debug.CardFocus == true or Config.Debug.Tutorial == true then
-			table.insert(connections, UserInputService.InputBegan:Connect(function(inputObject: InputObject, processed: boolean)
-				if inputObject.UserInputType ~= Enum.UserInputType.MouseButton1 and inputObject.UserInputType ~= Enum.UserInputType.Touch then return end
-				if not boundReturn.Visible or not boundReturn:IsDescendantOf(gui :: ScreenGui) then return end
-				local position = inputObject.Position
-				local topLeft = boundReturn.AbsolutePosition
-				local size = boundReturn.AbsoluteSize
-				if position.X < topLeft.X or position.X > topLeft.X + size.X or position.Y < topLeft.Y or position.Y > topLeft.Y + size.Y then return end
-				local activePlayerGui = player:FindFirstChildOfClass("PlayerGui")
-				local ok, stack = pcall(function() return activePlayerGui and activePlayerGui:GetGuiObjectsAtPosition(position.X, position.Y) or {} end)
-				local topObject = if ok and stack and stack[1] then stack[1] else nil
-				local top = if topObject then topObject:GetFullName() else "<none>"
-				print(string.format("%s: [CardFocus] ReturnButton input state=%s processed=%s top=%s", Config.Game.DisplayName, tostring(focusState), tostring(processed), top))
-				local topIsReturn = topObject == boundReturn or (topObject ~= nil and topObject:IsDescendantOf(boundReturn))
-				if not topIsReturn then
-					print(string.format("%s: [Return] clicked, state=%s, handled=false, reason=intercepted-by:%s, topmost=%s", Config.Game.DisplayName, tostring(focusState), top, top))
-				elseif focusState ~= "Focused" or not boundReturn.Active then
-					print(string.format("%s: [Return] clicked, state=%s, handled=false, reason=inactive-or-invalid-state, topmost=%s", Config.Game.DisplayName, tostring(focusState), top))
+		table.insert(connections, UserInputService.InputBegan:Connect(function(inputObject: InputObject, _processed: boolean)
+			if inputObject.UserInputType ~= Enum.UserInputType.MouseButton1 and inputObject.UserInputType ~= Enum.UserInputType.Touch then return end
+			local position = inputObject.Position
+			local activePlayerGui = player:FindFirstChildOfClass("PlayerGui")
+			local ok, stack = pcall(function() return activePlayerGui and activePlayerGui:GetGuiObjectsAtPosition(position.X, position.Y) or {} end)
+			if Config.Debug.CardFocus == true then
+				if ok and stack then
+					for index = 1, math.min(8, #stack) do
+						local object = stack[index]
+						local interactable = "<unavailable>"
+						pcall(function() interactable = tostring(object.Interactable) end)
+						print(string.format("%s: [CardFocus] hit-test[%d] name=%s ClassName=%s Active=%s Interactable=%s ZIndex=%d", Config.Game.DisplayName, index, object.Name, object.ClassName, tostring(object.Active), interactable, object.ZIndex))
+					end
+				else
+					print(string.format("%s: [CardFocus] hit-test stack unavailable", Config.Game.DisplayName))
 				end
-			end))
-		end
-		table.insert(connections, boundReturn.Activated:Connect(function(inputObject: InputObject?)
-			local reason = "handled"
-			local handled = false
-			local state = focusState
-			if state == "Focused" and boundReturn.Parent and boundReturn:IsDescendantOf(gui :: ScreenGui) then
-				if returnFocusedCard then returnFocusedCard(); handled = focusState == "Returning" or focusState == "Browsing"; if not handled then reason = "return-handler-guard" end else reason = "handler-unavailable" end
-			elseif state == "Returning" or state == "Locking" then
-				reason = "recover-stuck-" .. state
-				if focusState == "Returning" and clearFocus then clearFocus() elseif failFocusToSelection then failFocusToSelection() end
-			else
-				reason = "invalid-focus-state-" .. tostring(state)
 			end
+			if focusState ~= "Focused" or not boundReturn.Visible or not boundReturn:IsDescendantOf(gui :: ScreenGui) then return end
+			local topLeft = boundReturn.AbsolutePosition
+			local size = boundReturn.AbsoluteSize
+			if position.X < topLeft.X or position.X > topLeft.X + size.X or position.Y < topLeft.Y or position.Y > topLeft.Y + size.Y then return end
+			task.delay(0.05, function()
+				if focusState ~= "Focused" or not boundReturn.Visible or not boundReturn:IsDescendantOf(gui :: ScreenGui) then return end
+				local latestTopLeft = boundReturn.AbsolutePosition
+				local latestSize = boundReturn.AbsoluteSize
+				if position.X < latestTopLeft.X or position.X > latestTopLeft.X + latestSize.X or position.Y < latestTopLeft.Y or position.Y > latestTopLeft.Y + latestSize.Y then return end
+				print(string.format("%s: [Return] fallback hit-test state=Focused, handled=true", Config.Game.DisplayName))
+				returnFocusedCard()
+			end)
+		end))
+		table.insert(connections, boundReturn.Activated:Connect(function(inputObject: InputObject?)
+			local state = focusState
+			if state ~= "Focused" or not boundReturn.Parent or not boundReturn:IsDescendantOf(gui :: ScreenGui) then return end
+			if returnFocusedCard then returnFocusedCard() end
+			local handled = focusState == "Returning" or focusState == "Browsing"
+			local reason = if handled then "handled" else "return-handler-guard"
 			if Config.Debug.CardFocus == true or Config.Debug.Tutorial == true then
+				print(string.format("%s: [Return] Activated state=Focused, handled=%s, result=%s", Config.Game.DisplayName, tostring(handled), tostring(focusState)))
 				local position = inputObject and inputObject.Position or UserInputService:GetMouseLocation()
 				local activePlayerGui = player:FindFirstChildOfClass("PlayerGui")
 				local ok, stack = pcall(function() return activePlayerGui and activePlayerGui:GetGuiObjectsAtPosition(position.X, position.Y) or {} end)
 				local top = if ok and stack and stack[1] then stack[1]:GetFullName() else "<none>"
 				print(string.format("%s: [Return] clicked, state=%s, handled=%s, reason=%s, topmost=%s", Config.Game.DisplayName, tostring(state), tostring(handled), reason, top))
-				if state == "Focused" and handled then
-					print(string.format("%s: [CardFocus] ReturnButton handled state=Focused result=%s", Config.Game.DisplayName, tostring(focusState)))
-				end
+				if handled then print(string.format("%s: [CardFocus] ReturnButton handled state=Focused result=%s", Config.Game.DisplayName, tostring(focusState))) end
 			end
 		end))
 	end
@@ -2086,10 +2168,13 @@ function RoundUI.OnCardLockAck(payload: {[string]: any})
 		if type(payload.cardId) == "string" then selectedCardId = payload.cardId end
 		gridActive = false
 		for _, view in ipairs(gridViews) do
-			if view.CardId == selectedCardId then
-				view:SetState("Locked")
-			else
-				view:SetState("Dim")
+			local viewObject = cardGui(view)
+			if viewObject and gridContainer and viewObject:IsDescendantOf(gridContainer) then
+				if view.CardId == selectedCardId then
+					view:SetState("Locked")
+				else
+					view:SetState("Dim")
+				end
 			end
 		end
 		if focusClone then focusClone:SetState("Locked") end
@@ -2243,7 +2328,7 @@ local tutorialTargetPaths: {[string]: {string}} = {
 	RulePanel = {"MatchHUD", "RulePanel"},
 	BadgeRow = {"MatchHUD", "RevealScreen", "BadgeRow"},
 	PointsLabel = {"MatchHUD", "RevealScreen", "PointsLabel"},
-	RoundPoints = {"MatchHUD", "RevealScreen", "RoundPoints"},
+	ResultsList = {"MatchHUD", "RevealScreen", "ResultsList"},
 }
 local genericTargetNames = {Container = true, Panel = true, Title = true, Label = true, Button = true}
 function RoundUI.GetTarget(name: string): GuiObject?

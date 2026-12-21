@@ -206,7 +206,7 @@ end
 local function reportTargetDetails(details: {{[string]: any}})
 	if Config.Debug.Tutorial ~= true then return end
 	for _, detail in ipairs(details) do
-		local signature = if detail.Rect then string.format("yes:%s:%.1f:%.1f:%.1f:%.1f:%s:%s:%s", detail.Target:GetFullName(), detail.Rect.X, detail.Rect.Y, detail.Rect.W, detail.Rect.H, tostring(root and root.Visible), tostring(ring and ring.Visible), tostring(pointer and pointer.Visible)) else "no:" .. tostring(detail.Reason)
+		local signature = if detail.Rect then "yes:" .. tostring(detail.FullName) else "no:" .. tostring(detail.Reason) .. ":" .. tostring(detail.FullName)
 		local key = tostring(stepRunToken) .. ":" .. detail.Token
 		if loggedTargetStates[key] ~= signature then
 			loggedTargetStates[key] = signature
@@ -486,6 +486,7 @@ function TutorialSpotlight.Init(screenGui: ScreenGui)
 	spotlightRoot.BackgroundTransparency = 1
 	spotlightRoot.BorderSizePixel = 0
 	spotlightRoot.Active = false
+	setInteractable(spotlightRoot, false)
 	spotlightRoot.ClipsDescendants = false
 	spotlightRoot.ZIndex = Config.Tutorial.ZIndex.Spotlight
 	spotlightRoot.Visible = false
@@ -502,6 +503,8 @@ function TutorialSpotlight.Init(screenGui: ScreenGui)
 	ringFrame.Name = "Ring"
 	ringFrame.BackgroundTransparency = 1
 	ringFrame.BorderSizePixel = 0
+	ringFrame.Active = false
+	setInteractable(ringFrame, false)
 	ringFrame.ZIndex = Config.Tutorial.ZIndex.Spotlight + 1
 	ringFrame.Visible = false
 	ringFrame.Parent = spotlightRoot
@@ -520,6 +523,8 @@ function TutorialSpotlight.Init(screenGui: ScreenGui)
 	pointerLabel.Name = "Pointer"
 	pointerLabel.BackgroundTransparency = 1
 	pointerLabel.BorderSizePixel = 0
+	pointerLabel.Active = false
+	setInteractable(pointerLabel, false)
 	pointerLabel.Size = UDim2.fromOffset(36, 36)
 	pointerLabel.AnchorPoint = Vector2.new(0.5, 0.5)
 	pointerLabel.Font = Enum.Font.GothamBold

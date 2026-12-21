@@ -162,6 +162,7 @@ local TutorialData = {
 			{
 				id = "Grow",
 				text = "A taller pillar means more points. Watch the standings grow!",
+				spot = { targets = {}, Dim = 1, Block = false },
 				advance = "next",
 			},
 			{

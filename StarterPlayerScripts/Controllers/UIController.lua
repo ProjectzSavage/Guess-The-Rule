@@ -25,6 +25,14 @@ local remoteLookupAttempted: {[string]: boolean} = {}
 local remoteNames: {[string]: boolean} = {}
 for _, name in ipairs(Config.RemoteList) do remoteNames[name] = true end
 
+local tutorialOwnedScreens: {[string]: boolean} = {
+	TutorialCoach = true,
+	TutorialPrompt = true,
+	TutorialConfirm = true,
+	TutorialFade = true,
+	TutorialSpotlight = true,
+}
+
 local stateFrames: {[string]: {string}} = {
 	Lobby = {},
 	Pad = { "PadHUD" },
@@ -303,6 +311,7 @@ function UIController.SetState(name: string, immediate: boolean?): boolean
 	local hasClose = false
 	gui.Enabled = true
 	for _, screenName in ipairs(configuredScreenNames()) do
+		if tutorialOwnedScreens[screenName] then continue end
 		if (screenName == "Toast" or screenName == "SkipPracticeButton") and name ~= "Grow" then
 			continue
 		end
@@ -342,11 +351,13 @@ end
 function UIController.HideAll(immediate: boolean?)
 	if uiAnimator and type(uiAnimator.Close) == "function" then
 		for _, screenName in ipairs(configuredScreenNames()) do
+			if tutorialOwnedScreens[screenName] then continue end
 			local frame = findFrame(screenName)
 			if frame then uiAnimator.Close(frame, immediate == true) end
 		end
 	else
 		for _, screenName in ipairs(configuredScreenNames()) do
+			if tutorialOwnedScreens[screenName] then continue end
 			local frame = findFrame(screenName)
 			if frame then frame.Visible = false end
 		end
@@ -355,6 +366,7 @@ function UIController.HideAll(immediate: boolean?)
 end
 
 function UIController.Hide(name: string)
+	if tutorialOwnedScreens[name] then return end
 	if stateFrames[name] then
 		if screenState == name then UIController.SetState("Lobby") end
 		return
@@ -373,6 +385,7 @@ function UIController.Hide(name: string)
 end
 
 function UIController.Show(name: string)
+	if tutorialOwnedScreens[name] then return end
 	if not gui then return end
 	if stateFrames[name] then
 		UIController.SetState(name)
@@ -386,6 +399,7 @@ function UIController.Show(name: string)
 	local wasVisible = frame.Visible
 	if name ~= "Toast" and name ~= "SkipPracticeButton" then
 		for _, otherName in ipairs(configuredScreenNames()) do
+			if tutorialOwnedScreens[otherName] then continue end
 			if otherName ~= name and otherName ~= "Toast" and otherName ~= "SkipPracticeButton" then
 				local other = findFrame(otherName)
 				if other then

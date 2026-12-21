@@ -252,7 +252,7 @@ local targetPaths: {[string]: {Screen: string, Path: {string}}} = {
 	RuleOptionsContainer = { Screen = "RulePanel", Path = { "RuleOptionsContainer" } },
 	BadgeRow = { Screen = "RevealScreen", Path = { "BadgeRow" } },
 	PointsLabel = { Screen = "RevealScreen", Path = { "PointsLabel" } },
-	RoundPoints = { Screen = "RevealScreen", Path = { "RoundPoints" } },
+	ResultsList = { Screen = "RevealScreen", Path = { "ResultsList" } },
 	GridPanel = { Screen = "RoundScreen", Path = { "GridPanel" } },
 	GridContainer = { Screen = "RoundScreen", Path = { "GridPanel", "Container" } },
 	RulePanel = { Screen = "RulePanel", Path = {} },
@@ -267,7 +267,7 @@ local uniqueTargetNames = {
 	FocusHint = true,
 	BadgeRow = true,
 	PointsLabel = true,
-	RoundPoints = true,
+	ResultsList = true,
 	RuleOptionsContainer = true,
 }
 
@@ -406,7 +406,21 @@ local function resolvedSpotlightTargets(step: {[string]: any}, activeStepToken: 
 	local result: {any} = {}
 	local spot = step.spot
 	if not spot or type(spot.targets) ~= "table" then return result end
-	for _, targetName in ipairs(spot.targets) do
+	local targetNames = spot.targets
+	if step.id == "Points" then
+		local pointsLabel = resolveGuiTarget("PointsLabel")
+		local visible = pointsLabel ~= nil and pointsLabel:IsA("GuiObject")
+		local ancestor: Instance? = pointsLabel
+		while visible and ancestor do
+			if ancestor:IsA("GuiObject") and not ancestor.Visible then visible = false; break end
+			if ancestor == gui then break end
+			ancestor = ancestor.Parent
+		end
+		local targetName = if visible then "PointsLabel" else "ResultsList"
+		targetNames = { targetName }
+		print(string.format("%s: [Tutorial] Points highlight target=%s reason=%s", Config.Game.DisplayName, targetName, if visible then "PointsLabel visible" else "PointsLabel not visible; ResultsList fallback"))
+	end
+	for _, targetName in ipairs(targetNames) do
 		if type(targetName) == "string" then
 			local stableName = targetName
 			table.insert(result, {
@@ -1021,6 +1035,33 @@ local function debugRuleOptions()
 	end
 end
 
+
+local function debugRuleLayout()
+	if Config.Debug.Tutorial ~= true then return end
+	local container = resolveGuiTarget("RuleOptionsContainer")
+	if not container or not container:IsA("GuiObject") then
+		print(string.format("%s: [Tutorial] RuleOptionsContainer AbsoluteSize=missing", Config.Game.DisplayName))
+		return
+	end
+	print(string.format("%s: [Tutorial] RuleOptionsContainer AbsoluteSize=%s", Config.Game.DisplayName, tostring(container.AbsoluteSize)))
+	for _, option in ipairs(activeOptionOrder) do
+		local object = RoundUI.GetRuleOption(option.id)
+		print(string.format("%s: [Tutorial] RuleOption id=%s AbsoluteSize=%s", Config.Game.DisplayName, tostring(option.id), if object then tostring(object.AbsoluteSize) else "missing"))
+	end
+	local foundLayout = false
+	for _, descendant in ipairs(container:GetDescendants()) do
+		if descendant:IsA("UIListLayout") then
+			foundLayout = true
+			local layout = descendant :: UIListLayout
+			print(string.format("%s: [Tutorial] Rule layout name=%s ClassName=UIListLayout FillDirection=%s HorizontalAlignment=%s VerticalAlignment=%s SortOrder=%s Padding=%s AbsoluteContentSize=%s Wraps=%s", Config.Game.DisplayName, layout.Name, tostring(layout.FillDirection), tostring(layout.HorizontalAlignment), tostring(layout.VerticalAlignment), tostring(layout.SortOrder), tostring(layout.Padding), tostring(layout.AbsoluteContentSize), tostring(layout.Wraps)))
+		elseif descendant:IsA("UIGridLayout") then
+			foundLayout = true
+			local layout = descendant :: UIGridLayout
+			print(string.format("%s: [Tutorial] Rule layout name=%s ClassName=UIGridLayout FillDirection=%s FillDirectionMaxCells=%d HorizontalAlignment=%s VerticalAlignment=%s SortOrder=%s CellSize=%s CellPadding=%s AbsoluteContentSize=%s StartCorner=%s", Config.Game.DisplayName, layout.Name, tostring(layout.FillDirection), layout.FillDirectionMaxCells, tostring(layout.HorizontalAlignment), tostring(layout.VerticalAlignment), tostring(layout.SortOrder), tostring(layout.CellSize), tostring(layout.CellPadding), tostring(layout.AbsoluteContentSize), tostring(layout.StartCorner)))
+		end
+	end
+	if not foundLayout then print(string.format("%s: [Tutorial] Rule layout none under RuleOptionsContainer", Config.Game.DisplayName)) end
+end
 local function runStepSideEffects(step: {[string]: any}, previousStep: {[string]: any}?)
 	if previousStep and previousStep.id == "Welcome" and step.id == "Green" then
 		emitTutorialRoundStartOnce()
@@ -1051,10 +1092,13 @@ local function runStepSideEffects(step: {[string]: any}, previousStep: {[string]
 					return
 				end
 				RunService.Heartbeat:Wait()
-			end
-		end)
-	end
-	if step.id == "Grow" and previousStep and previousStep.id == "Points" then beginGrow(flowToken) end
+				end
+			end)
+			task.delay(1, function()
+				if active and not exiting and stepToken == expectedToken and currentStep == step then debugRuleLayout() end
+			end)
+		end
+		if step.id == "Grow" and previousStep and previousStep.id == "Points" then beginGrow(flowToken) end
 	if bindStepEventListener then bindStepEventListener(stepToken) end
 end
 
@@ -1172,6 +1216,16 @@ goToStep = function(index: number, expectedToken: number?, requestedExitReason: 
 			if currentStepToken ~= stepToken or not active or exiting then return end
 			local current = currentStep
 			if not current then return end
+			local function snapshot(): {[string]: {[string]: string}}
+				local function objectValues(object: GuiObject?): {[string]: string}
+					if not object then return { Visible = "n/a", Active = "n/a", GroupTransparency = "n/a", ZIndex = "n/a", Position = "n/a" } end
+					local groupTransparency = "n/a"
+					if object:IsA("CanvasGroup") then groupTransparency = tostring((object :: CanvasGroup).GroupTransparency) end
+					return { Visible = tostring(object.Visible), Active = tostring(object.Active), GroupTransparency = groupTransparency, ZIndex = tostring(object.ZIndex), Position = tostring(object.Position) }
+				end
+				return { Coach = objectValues(coachFrame), Next = objectValues(nextButton), Skip = objectValues(skipButton) }
+			end
+			local before = snapshot()
 			local repaired = {}
 			if coachFrame and not coachFrame.Visible then
 				coachFrame.Visible = true
@@ -1189,9 +1243,12 @@ goToStep = function(index: number, expectedToken: number?, requestedExitReason: 
 				if not interactable then setInteractable(nextButton, true); table.insert(repaired, "next-interactable") end
 			end
 			if #repaired > 0 then
+				local after = snapshot()
 				local repairs = table.concat(repaired, ",")
-				tutorialTimeline(string.format("watchdog restored step=%s controls=%s", current.id, repairs))
-				warn(string.format("%s: [Tutorial] watchdog restored %s for step %s", Config.Game.DisplayName, repairs, current.id))
+				local function pair(group: string, property: string): string
+					return string.format("%s=%s->%s", property, before[group][property], after[group][property])
+				end
+				print(string.format("%s: [Tutorial] watchdog step=%s changed=%s coach{%s %s %s %s %s} NextButton{%s %s} SkipButton{%s %s}", Config.Game.DisplayName, current.id, repairs, pair("Coach", "Visible"), pair("Coach", "Active"), pair("Coach", "GroupTransparency"), pair("Coach", "ZIndex"), pair("Coach", "Position"), pair("Next", "Visible"), pair("Next", "Active"), pair("Skip", "Visible"), pair("Skip", "Active")))
 			end
 		end)
 	end, debug.traceback)
@@ -1438,7 +1495,8 @@ end
 
 local function prepareHighlightTargetEvent(state: string, cardId: string?)
 	if not active or exiting then return end
-	if currentStep and currentStep.id == "Review" and (state == "Returning" or state == "Browsing") then
+	if currentStep and currentStep.id == "Review" and state == "Browsing" then
+		print(string.format("%s: [Tutorial] Return detected, back to Pick.", Config.Game.DisplayName))
 		local pickIndex = getStepIndex("Pick")
 		if pickIndex then goToStep(pickIndex, stepToken) end
 		return
