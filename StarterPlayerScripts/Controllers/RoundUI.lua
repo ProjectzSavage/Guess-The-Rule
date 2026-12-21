@@ -443,6 +443,41 @@ local function createFocusTween(object: Instance, goals: {[string]: any}, durati
 	return tween
 end
 
+local function captureFocusControl(root: GuiObject?)
+	if not root or not root.Visible then return end
+	local snapshot: {[string]: any} = {
+		Position = root.Position,
+		AnchorPoint = root.AnchorPoint,
+		Size = root.Size,
+		Visible = root.Visible,
+		Active = root.Active,
+		ZIndexes = {},
+		Transparency = {},
+	}
+	pcall(function() snapshot.Interactable = root.Interactable end)
+	if root:IsA("GuiButton") then snapshot.AutoButtonColor = root.AutoButtonColor end
+	local objects: {Instance} = { root }
+	for _, descendant in ipairs(root:GetDescendants()) do table.insert(objects, descendant) end
+	for _, object in ipairs(objects) do
+		if object:IsA("GuiObject") then snapshot.ZIndexes[object] = object.ZIndex end
+		local properties: {string} = {}
+		if object:IsA("GuiObject") then table.insert(properties, "BackgroundTransparency") end
+		if object:IsA("TextLabel") or object:IsA("TextButton") or object:IsA("TextBox") then
+			table.insert(properties, "TextTransparency")
+			table.insert(properties, "TextStrokeTransparency")
+		end
+		if object:IsA("ImageLabel") or object:IsA("ImageButton") then table.insert(properties, "ImageTransparency") end
+		if object:IsA("UIStroke") then table.insert(properties, "Transparency") end
+		local values: {[string]: number} = {}
+		for _, property in ipairs(properties) do
+			local ok, value = pcall(function() return (object :: any)[property] end)
+			if ok and type(value) == "number" then values[property] = value end
+		end
+		if next(values) then snapshot.Transparency[object] = values end
+	end
+	focusControlDesign[root] = snapshot
+end
+
 local function animateControl(root: GuiObject?, hidden: boolean, duration: number, token: number, targetPosition: UDim2?, onDone: (() -> ())?)
 	if not root or not root.Parent then if onDone then onDone() end; return end
 	local goalsByObject: {[Instance]: {[string]: any}} = {}
