@@ -206,7 +206,7 @@ local function playSound(name: string)
 	if soundController and type(soundController.Play) == "function" then soundController.Play(name) end
 end
 
-local function childNames(parent: Instance?): string
+local function targetChildNames(parent: Instance?): string
 	if not parent then return "<no ancestor>" end
 	local ok, children = pcall(function()
 		local names = {}
@@ -237,10 +237,10 @@ local function resolveGuiTarget(name: string): (Instance?, string, string)
 	local ancestor: Instance = gui
 	for _, part in ipairs(parts) do
 		local ok, child = pcall(function() return ancestor:FindFirstChild(part) end)
-		if not ok or not child then return nil, path, childNames(ancestor) end
+		if not ok or not child then return nil, path, targetChildNames(ancestor) end
 		ancestor = child
 	end
-	return ancestor, path, childNames(ancestor.Parent)
+	return ancestor, path, targetChildNames(ancestor.Parent)
 end
 
 local function resolveTargetInfo(name: string): (GuiObject?, string, string)
@@ -249,16 +249,16 @@ local function resolveTargetInfo(name: string): (GuiObject?, string, string)
 		local path = "GuessTheRuleGui.MatchHUD.RoundScreen.GridPanel.Container." .. tostring(id)
 		local ok, value = pcall(RoundUI.GetGridCard, id)
 		local parent = RoundUI.GetGridContainer()
-		return if ok and value and value:IsA("GuiObject") then value else nil, path, childNames(parent)
+		return if ok and value and value:IsA("GuiObject") then value else nil, path, targetChildNames(parent)
 	elseif name == "@GuideOption" then
 		local id = if tutorialData then tutorialData.GuideOptionId else "<missing-id>"
 		local path = "GuessTheRuleGui.MatchHUD.RulePanel.RuleOptionsContainer." .. tostring(id)
 		local ok, value = pcall(RoundUI.GetRuleOption, id)
 		local parent = resolveGuiTarget("RuleOptionsContainer")
-		return if ok and value and value:IsA("GuiObject") then value else nil, path, childNames(parent)
+		return if ok and value and value:IsA("GuiObject") then value else nil, path, targetChildNames(parent)
 	elseif name == "@FocusCard" then
 		local ok, value = pcall(RoundUI.GetFocusCard)
-		return if ok and value and value:IsA("GuiObject") then value else nil, "GuessTheRuleGui.MatchHUD.RoundScreen.FocusLayer.FocusedCardClone", childNames(RoundUI.GetFocusLayer())
+		return if ok and value and value:IsA("GuiObject") then value else nil, "GuessTheRuleGui.MatchHUD.RoundScreen.FocusLayer.FocusedCardClone", targetChildNames(RoundUI.GetFocusLayer())
 	end
 	local value, path, children = resolveGuiTarget(name)
 	return if value and value:IsA("GuiObject") then value else nil, path, children
@@ -809,7 +809,7 @@ setStepIndex = function(index: number)
 			token = "GridContainer",
 			path = "GuessTheRuleGui.MatchHUD.RoundScreen.GridPanel.Container",
 			resolve = function() return RoundUI.GetGridContainer() end,
-			children = function() return childNames(RoundUI.GetGridPanel()) end,
+			children = function() return targetChildNames(RoundUI.GetGridPanel()) end,
 			stepToken = currentStepToken,
 		} }
 		if spotOptions then

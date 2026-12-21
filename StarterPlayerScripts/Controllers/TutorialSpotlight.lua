@@ -203,7 +203,7 @@ end
 local function reportTargetDetails(details: {{[string]: any}})
 	if Config.Debug.Tutorial ~= true then return end
 	for _, detail in ipairs(details) do
-		local signature = local signature = if detail.Rect then string.format("yes:%s:%.1f:%.1f:%.1f:%.1f:%s:%s:%s", detail.Target:GetFullName(), detail.Rect.X, detail.Rect.Y, detail.Rect.W, detail.Rect.H, tostring(root and root.Visible), tostring(ring and ring.Visible), tostring(pointer and pointer.Visible)) else "no:" .. tostring(detail.Reason)
+		local signature = if detail.Rect then string.format("yes:%s:%.1f:%.1f:%.1f:%.1f:%s:%s:%s", detail.Target:GetFullName(), detail.Rect.X, detail.Rect.Y, detail.Rect.W, detail.Rect.H, tostring(root and root.Visible), tostring(ring and ring.Visible), tostring(pointer and pointer.Visible)) else "no:" .. tostring(detail.Reason)
 		local key = tostring(stepRunToken) .. ":" .. detail.Token
 		if loggedTargetStates[key] ~= signature then
 			loggedTargetStates[key] = signature
