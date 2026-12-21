@@ -880,12 +880,7 @@ local function emitTutorialRoundStartOnce()
 		introEndsAt = introEndsAt,
 		pickEndsAt = pickEndsAt,
 	}
-	local token = flowToken
-	task.spawn(function()
-		if token ~= flowToken or not active or exiting then return end
-		local ok, failure = xpcall(function() uiController.Emit("RoundStart", payload) end, debug.traceback)
-		if not ok then warnStepFailure("Green", "RoundStart emit", failure) end
-	end)
+	uiController.Emit("RoundStart", payload)
 end
 
 local function runStepSideEffects(step: {[string]: any}, previousStep: {[string]: any}?)
