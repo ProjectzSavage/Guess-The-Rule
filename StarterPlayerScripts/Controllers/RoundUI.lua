@@ -1,6 +1,7 @@
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
 local TweenService = game:GetService("TweenService")
 
 local Config = require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("Config"))
@@ -69,6 +70,11 @@ local focusedCardId: string? = nil
 local cachedGridPayload: {any} = {}
 local gridViewById: {[string]: any} = {}
 local tutorialCardFilter: ((string) -> boolean)? = nil
+local tutorialOptionFilter: ((string) -> boolean)? = nil
+local warnedOptionVisuals: {[string]: boolean} = {}
+local warnedFocusRecoveries: {[string]: boolean} = {}
+local tutorialGuideCardId = "t_truck"
+local tutorialGuideOptionId = "t_opt1"
 local focusStage: GuiObject? = nil
 local focusSlot: GuiObject? = nil
 local gridDtoById: {[string]: {[string]: any}} = {}
@@ -621,9 +627,11 @@ local function setFocusControlsVisible(visible: boolean, animate: boolean?)
 			snapControl(returnButton, true, returnButtonTargetPosition)
 		end
 		if returnButton then
-			returnButton.Active = false
-			setInteractable(returnButton, false)
+			local returnEnabled = focusState == "Focused" and returnButton.Visible
+			returnButton.Active = returnEnabled
+			setInteractable(returnButton, returnEnabled)
 		end
+		setFocusLayerInput(focusState == "Focused")
 		if animate == true then
 			scheduleFocus(Config.UI.Focus.PopDelay, token, function()
 			if focusState ~= "Focused" and focusState ~= "Locked" then return end
@@ -816,14 +824,30 @@ local function transitionFocusState(nextState: string, cardId: string?)
 	if focusClone and focusLayer and (nextState == "Focused" or nextState == "Browsing" or nextState == "Locking" or nextState == "Returning") then
 		focusLayer.Visible = true
 	end
-	local publicState = if nextState == "Returning" then "Browsing" else nextState
-	if publicState == "Focused" or publicState == "Browsing" or publicState == "Locking" or publicState == "Locked" then
+	if nextState == "Focused" or nextState == "Browsing" or nextState == "Locking" or nextState == "Locked" or nextState == "Returning" then
 		for _, listener in ipairs(table.clone(focusChangedListeners)) do
 			if listener.Connected then
-				local ok, failure = pcall(listener.Callback, publicState, if publicState == "Focused" then cardId else selectedCardId)
+				local ok, failure = pcall(listener.Callback, nextState, if nextState == "Focused" then cardId else selectedCardId)
 				if not ok then warn(string.format("%s: focus listener failed: %s", Config.Game.DisplayName, tostring(failure))) end
 			end
 		end
+	end
+	if nextState == "Returning" then
+		local stateToken = focusToken
+		local timeout = math.max(1, Config.UI.Focus.ReturnTime + 0.5)
+		task.delay(timeout, function()
+			if focusToken ~= stateToken or focusState ~= nextState then return end
+			local warningKey = nextState .. ":" .. tostring(stateToken)
+			if not warnedFocusRecoveries[warningKey] then
+				warnedFocusRecoveries[warningKey] = true
+				warn(string.format("%s: [CardFocus] recovering stuck focus state=%s token=%d", Config.Game.DisplayName, nextState, stateToken))
+			end
+			focusBusy = false
+			pendingAutoLock = false
+			lockPending = false
+			if clearFocus then clearFocus() elseif failFocusToSelection then failFocusToSelection() end
+			if focusState ~= "Browsing" and not locked then transitionFocusState("Browsing") end
+		end)
 	end
 end
 
@@ -1672,6 +1696,11 @@ local function populateOptions(options: any)
 	end
 	template.Visible = false
 	if type(options) ~= "table" then return end
+	if Config.Debug.Tutorial == true then
+		local details = {}
+		for _, item in ipairs(options) do table.insert(details, tostring(item.id) .. "=" .. tostring(item.text)) end
+		print(string.format("%s: [Tutorial] rule options shuffled=[%s] guide=%s", Config.Game.DisplayName, table.concat(details, ","), tostring(tutorialGuideOptionId)))
+	end
 	for index, option in ipairs(options) do
 		if index > Config.Game.RuleOptionCount then break end
 		local clone = template:Clone()
@@ -1680,6 +1709,32 @@ local function populateOptions(options: any)
 		clone.Visible = true
 		clone.LayoutOrder = index
 		clone.Parent = container
+		local function optionVisualBroken(): boolean
+			if clone.AbsoluteSize.X <= 0 or clone.AbsoluteSize.Y <= 0 then return true end
+			local hasVisual = false
+			local visualObjects: {Instance} = { clone }
+			for _, descendant in ipairs(clone:GetDescendants()) do table.insert(visualObjects, descendant) end
+			for _, visual in ipairs(visualObjects) do
+				if visual:IsA("TextLabel") or visual:IsA("TextButton") then
+					if visual.Text ~= "" then
+						hasVisual = true
+						if visual.TextTransparency < 0.99 then return false end
+					end
+				elseif visual:IsA("ImageLabel") or visual:IsA("ImageButton") then
+					if visual.Image ~= "" then
+						hasVisual = true
+						if visual.ImageTransparency < 0.99 then return false end
+					end
+				end
+			end
+			return clone.BackgroundTransparency >= 0.99 or hasVisual
+		end
+		if optionVisualBroken() and UIAnimator.RestoreDesign then UIAnimator.RestoreDesign(clone) end
+		if Config.Debug.Tutorial == true then print(string.format("%s: [Tutorial] option id=%s text=%s size=(%.1f,%.1f) visible=%s", Config.Game.DisplayName, tostring(option.id), tostring(option.text), clone.AbsoluteSize.X, clone.AbsoluteSize.Y, tostring(clone.Visible))) end
+		if optionVisualBroken() and not warnedOptionVisuals[tostring(option.id)] then
+			warnedOptionVisuals[tostring(option.id)] = true
+			warn(string.format("%s: Rule option %s remains transparent or zero-size after one-time visual restoration", Config.Game.DisplayName, tostring(option.id)))
+		end
 		clone:SetAttribute("OptionId", option.id)
 		table.insert(optionClones, clone)
 		trackAnimation(clone)
@@ -1694,7 +1749,14 @@ local function populateOptions(options: any)
 				if label then label.Text = tostring(option.text) end
 			end
 			table.insert(optionConnections, button.Activated:Connect(function()
-				if not ruleSubmitted and not rulePending then submitRule(option.id) end
+				if ruleSubmitted or rulePending then return end
+				if tutorialOptionFilter and not tutorialOptionFilter(option.id) then
+					if UIAnimator.Shake then UIAnimator.Shake(button) end
+					if soundController and type(soundController.Play) == "function" then soundController.Play("Error") end
+					if Config.Debug.Tutorial == true then print(string.format("%s: [Tutorial] rule option rejected id=%s text=%s", Config.Game.DisplayName, tostring(option.id), tostring(option.text))) end
+					return
+				end
+				submitRule(option.id)
 			end))
 		end
 	end
@@ -1746,8 +1808,51 @@ local function bindFocusControls()
 	if returnButton and returnButton.Parent then
 		returnButton.Visible = false
 		returnButton.Active = false
-		table.insert(connections, returnButton.Activated:Connect(function()
-			if returnFocusedCard then returnFocusedCard() end
+		setInteractable(returnButton, false)
+		local boundReturn = returnButton
+		if Config.Debug.CardFocus == true or Config.Debug.Tutorial == true then
+			table.insert(connections, UserInputService.InputBegan:Connect(function(inputObject: InputObject, processed: boolean)
+				if inputObject.UserInputType ~= Enum.UserInputType.MouseButton1 and inputObject.UserInputType ~= Enum.UserInputType.Touch then return end
+				if not boundReturn.Visible or not boundReturn:IsDescendantOf(gui :: ScreenGui) then return end
+				local position = inputObject.Position
+				local topLeft = boundReturn.AbsolutePosition
+				local size = boundReturn.AbsoluteSize
+				if position.X < topLeft.X or position.X > topLeft.X + size.X or position.Y < topLeft.Y or position.Y > topLeft.Y + size.Y then return end
+				local activePlayerGui = player:FindFirstChildOfClass("PlayerGui")
+				local ok, stack = pcall(function() return activePlayerGui and activePlayerGui:GetGuiObjectsAtPosition(position.X, position.Y) or {} end)
+				local topObject = if ok and stack and stack[1] then stack[1] else nil
+				local top = if topObject then topObject:GetFullName() else "<none>"
+				print(string.format("%s: [CardFocus] ReturnButton input state=%s processed=%s top=%s", Config.Game.DisplayName, tostring(focusState), tostring(processed), top))
+				local topIsReturn = topObject == boundReturn or (topObject ~= nil and topObject:IsDescendantOf(boundReturn))
+				if not topIsReturn then
+					print(string.format("%s: [Return] clicked, state=%s, handled=false, reason=intercepted-by:%s, topmost=%s", Config.Game.DisplayName, tostring(focusState), top, top))
+				elseif focusState ~= "Focused" or not boundReturn.Active then
+					print(string.format("%s: [Return] clicked, state=%s, handled=false, reason=inactive-or-invalid-state, topmost=%s", Config.Game.DisplayName, tostring(focusState), top))
+				end
+			end))
+		end
+		table.insert(connections, boundReturn.Activated:Connect(function(inputObject: InputObject?)
+			local reason = "handled"
+			local handled = false
+			local state = focusState
+			if state == "Focused" and boundReturn.Parent and boundReturn:IsDescendantOf(gui :: ScreenGui) then
+				if returnFocusedCard then returnFocusedCard(); handled = focusState == "Returning" or focusState == "Browsing"; if not handled then reason = "return-handler-guard" end else reason = "handler-unavailable" end
+			elseif state == "Returning" or state == "Locking" then
+				reason = "recover-stuck-" .. state
+				if focusState == "Returning" and clearFocus then clearFocus() elseif failFocusToSelection then failFocusToSelection() end
+			else
+				reason = "invalid-focus-state-" .. tostring(state)
+			end
+			if Config.Debug.CardFocus == true or Config.Debug.Tutorial == true then
+				local position = inputObject and inputObject.Position or UserInputService:GetMouseLocation()
+				local activePlayerGui = player:FindFirstChildOfClass("PlayerGui")
+				local ok, stack = pcall(function() return activePlayerGui and activePlayerGui:GetGuiObjectsAtPosition(position.X, position.Y) or {} end)
+				local top = if ok and stack and stack[1] then stack[1]:GetFullName() else "<none>"
+				print(string.format("%s: [Return] clicked, state=%s, handled=%s, reason=%s, topmost=%s", Config.Game.DisplayName, tostring(state), tostring(handled), reason, top))
+				if state == "Focused" and handled then
+					print(string.format("%s: [CardFocus] ReturnButton handled state=Focused result=%s", Config.Game.DisplayName, tostring(focusState)))
+				end
+			end
 		end))
 	end
 	if roundScreen and roundScreen.Parent then
@@ -2119,6 +2224,75 @@ function RoundUI.GetReturnButton(): GuiButton? return liveInstance(returnButton)
 function RoundUI.GetFocusHint(): GuiObject? return liveInstance(focusHint) :: GuiObject? end
 function RoundUI.GetFocusStage(): GuiObject? return liveInstance(focusStage or gridContainer or gridPanel) :: GuiObject? end
 function RoundUI.SetTutorialCardFilter(filter: ((string) -> boolean)?) tutorialCardFilter = filter end
+function RoundUI.SetTutorialOptionFilter(filter: ((string) -> boolean)?) tutorialOptionFilter = filter end
+function RoundUI.SetTutorialTargetIds(cardId: string, optionId: string)
+	if type(cardId) == "string" and cardId ~= "" then tutorialGuideCardId = cardId end
+	if type(optionId) == "string" and optionId ~= "" then tutorialGuideOptionId = optionId end
+end
+
+local tutorialTargetPaths: {[string]: {string}} = {
+	GreenPanel = {"MatchHUD", "RoundScreen", "GreenPanel"},
+	RedPanel = {"MatchHUD", "RoundScreen", "RedPanel"},
+	ExamplesPanel = {"MatchHUD", "RoundScreen", "ExamplesPanel"},
+	LockInButton = {"MatchHUD", "RoundScreen", "LockInButton"},
+	ReturnButton = {"MatchHUD", "RoundScreen", "FocusLayer", "ReturnButton"},
+	FocusHint = {"MatchHUD", "RoundScreen", "FocusLayer", "FocusHint"},
+	RuleOptionsContainer = {"MatchHUD", "RulePanel", "RuleOptionsContainer"},
+	GridPanel = {"MatchHUD", "RoundScreen", "GridPanel"},
+	GridContainer = {"MatchHUD", "RoundScreen", "GridPanel", "Container"},
+	RulePanel = {"MatchHUD", "RulePanel"},
+	BadgeRow = {"MatchHUD", "RevealScreen", "BadgeRow"},
+	PointsLabel = {"MatchHUD", "RevealScreen", "PointsLabel"},
+	RoundPoints = {"MatchHUD", "RevealScreen", "RoundPoints"},
+}
+local genericTargetNames = {Container = true, Panel = true, Title = true, Label = true, Button = true}
+function RoundUI.GetTarget(name: string): GuiObject?
+	if type(name) ~= "string" or name == "" then return nil end
+	local ok, result = pcall(function(): Instance?
+		if name == "@GuideCard" then return RoundUI.GetGridCard(tutorialGuideCardId) end
+		if name == "@GuideOption" then return RoundUI.GetRuleOption(tutorialGuideOptionId) end
+		if name == "@FocusCard" then return RoundUI.GetFocusCard() end
+		local activeGui = liveInstance(gui)
+		if not activeGui then return nil end
+		local parts = tutorialTargetPaths[name]
+		if parts then
+			local object: Instance? = activeGui
+			local scope: Instance = activeGui
+			local firstPart = 1
+			if parts[1] == "MatchHUD" and parts[2] then
+				local hud = activeGui:FindFirstChild("MatchHUD")
+				local screen = (hud and hud:FindFirstChild(parts[2])) or activeGui:FindFirstChild(parts[2])
+				if screen then
+					object = screen
+					scope = screen
+					firstPart = 3
+				elseif hud then
+					object = hud
+					scope = hud
+					firstPart = 2
+				end
+			end
+			for index = firstPart, #parts do object = object and object:FindFirstChild(parts[index]) end
+			if object and object:IsA("GuiObject") and object:IsDescendantOf(activeGui) then return object end
+			if genericTargetNames[name] or name == "GridContainer" then return nil end
+			local found: Instance? = nil
+			for _, candidate in ipairs(scope:GetDescendants()) do
+				if candidate.Name == name then
+					if found then return nil end
+					found = candidate
+				end
+			end
+			return if found and found:IsA("GuiObject") then found else nil
+		end
+		if genericTargetNames[name] then return nil end
+		return nil
+	end)
+	if not ok or not result then return nil end
+	local valid, descendant = pcall(function()
+		return result:IsA("GuiObject") and gui ~= nil and result:IsDescendantOf(gui)
+	end)
+	return if valid and descendant then result :: GuiObject else nil
+end
 
 function RoundUI.GetGridCard(cardId: string): GuiObject?
 	if type(cardId) ~= "string" then return nil end
@@ -2164,6 +2338,16 @@ function RoundUI.GetRuleOption(optionId: string): GuiObject?
 	end
 	return nil
 end
+function RoundUI.ScrollToRuleOption(optionId: string)
+	local option = RoundUI.GetRuleOption(optionId)
+	local container = findNamed(gui, { "RuleOptionsContainer", "RuleOptions" })
+	if not option or not container or not container:IsA("ScrollingFrame") then return end
+	local delta = option.AbsolutePosition.Y + option.AbsoluteSize.Y - (container.AbsolutePosition.Y + container.AbsoluteSize.Y)
+	if option.AbsolutePosition.Y < container.AbsolutePosition.Y then delta = option.AbsolutePosition.Y - container.AbsolutePosition.Y end
+	if math.abs(delta) < 1 then return end
+	local maximum = math.max(0, container.AbsoluteCanvasSize.Y - container.AbsoluteWindowSize.Y)
+	container.CanvasPosition = Vector2.new(container.CanvasPosition.X, math.clamp(container.CanvasPosition.Y + delta, 0, maximum))
+end
 
 function RoundUI.OnFocusChanged(callback: (string, string?) -> ()): any
 	if type(callback) ~= "function" then return { Disconnect = function() end } end
@@ -2181,6 +2365,8 @@ end
 
 function RoundUI.Destroy()
 	setTutorialStatusHidden(false)
+	tutorialCardFilter = nil
+	tutorialOptionFilter = nil
 	cancelRoundTasks()
 	if gridScrollTween then gridScrollTween:Cancel(); gridScrollTween = nil end
 	for _, listener in ipairs(focusChangedListeners) do listener.Connected = false end

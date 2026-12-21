@@ -1,3 +1,4 @@
+local ruleText = "Has wheels"
 local options = {
 	{ id = "t_opt1", text = "Has wheels" },
 	{ id = "t_opt2", text = "Is edible" },
@@ -14,7 +15,7 @@ end
 
 local guideOptionId: string? = nil
 for _, option in ipairs(options) do
-	if option.id == correctOptionId then
+	if option.id == correctOptionId and option.text == ruleText then
 		guideOptionId = option.id
 		break
 	end
@@ -22,7 +23,7 @@ end
 
 local TutorialData = {
 	RuleId = "tutorial_wheels",
-	RuleText = "Has wheels",
+	RuleText = ruleText,
 	Green = {
 		{ id = "t_green_car", name = "Car", icon = "🚗" },
 		{ id = "t_green_bicycle", name = "Bicycle", icon = "🚲" },
@@ -128,8 +129,8 @@ local TutorialData = {
 			},
 			{
 				id = "Review",
-				text = "You can choose another card with RETURN. Once you press LOCK IN, there is no way back.",
-				spot = { targets = { "ReturnButton" }, dim = true, block = false, interactive = false },
+				text = "You can pick another card with RETURN, or press NEXT to keep this one. Once you press LOCK IN, there is no way back.",
+				spot = { targets = { "ReturnButton" }, dim = true, block = false, interactive = true },
 				advance = "next",
 			},
 			{

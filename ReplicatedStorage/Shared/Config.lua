@@ -219,6 +219,7 @@ Config.UI = {
 Config.Tutorial = {
 	Enabled = true,
 	LockPickToGuide = true,
+	LockRuleToGuide = true,
 	JoinCountdown = 5,
 	StartDelay = 1,
 	PauseCountdownOnConfirm = false,

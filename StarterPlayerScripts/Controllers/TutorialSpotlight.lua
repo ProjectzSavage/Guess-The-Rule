@@ -19,22 +19,20 @@ local settings: {[string]: any} = {}
 local currentHole: {X: number, Y: number, W: number, H: number}? = nil
 local currentDimTransparency = 1
 local lastResolvedAt = 0
-local waitExpired = false
 local showing = false
 local token = 0
 local pointerClock = 0
 local pointerBase = Vector2.zero
 local markerTarget: any = nil
 local coachRectProvider: (() -> any)? = nil
-local timeoutCallback: (() -> ())? = nil
+local clippedCallback: ((GuiObject) -> ())? = nil
+local lastClipCallbackAt = 0
 local timeoutWarned = false
-local debugResolved = false
 local stepName = "?"
 local failedPath = "<unknown>"
 local stepRunToken = "0"
 local loggedTargetStates: {[string]: string} = {}
 local loggedVisualState = ""
-local warnedTargetLookups: {[string]: boolean} = {}
 local warnedShowErrors: {[string]: boolean} = {}
 
 local function cancelTweens()
@@ -192,6 +190,10 @@ local function inspectEntry(entry: any, index: number): {[string]: any}
 				detail.Reason = "clipped"
 				return detail
 			end
+			if clipped.X > rect.X or clipped.Y > rect.Y or clipped.X + clipped.W < rect.X + rect.W or clipped.Y + clipped.H < rect.Y + rect.H then
+				detail.Reason = "clipped"
+				return detail
+			end
 			rect = clipped
 		end
 		clipAncestor = clipAncestor.Parent
@@ -212,13 +214,6 @@ local function reportTargetDetails(details: {{[string]: any}})
 				print(string.format("%s: [Tutorial] step=%s target=%s resolved=yes reason=none fullName=%s rect=(%.1f,%.1f,%.1f,%.1f) dim=%s ring=%s pointer=%s", Config.Game.DisplayName, stepName, detail.Token, detail.Target:GetFullName(), detail.Rect.X, detail.Rect.Y, detail.Rect.W, detail.Rect.H, tostring(root and root.Visible), tostring(ring and ring.Visible), tostring(pointer and pointer.Visible)))
 			else
 				print(string.format("%s: [Tutorial] step=%s target=%s resolved=no reason=%s fullName=%s rect=none path=%s dim=%s ring=%s pointer=%s", Config.Game.DisplayName, stepName, detail.Token, tostring(detail.Reason), tostring(detail.FullName or "nil"), detail.Path, tostring(root and root.Visible), tostring(ring and ring.Visible), tostring(pointer and pointer.Visible)))
-			end
-		end
-		if detail.Reason == "nil" then
-			local warningKey = tostring(stepRunToken) .. ":" .. detail.Path
-			if not warnedTargetLookups[warningKey] then
-				warnedTargetLookups[warningKey] = true
-				warn(string.format("%s: Tutorial step %s target lookup failed at %s; last existing ancestor children: %s", Config.Game.DisplayName, stepName, detail.Path, detail.Children))
 			end
 		end
 	end
@@ -274,14 +269,15 @@ end
 
 local function setBlocking(block: boolean, interactive: boolean)
 	local coachRect = getCoachRect()
+	local hasHole = currentHole ~= nil
+	local mayBlock = showing and block and hasHole
 	for _, frame in ipairs(dimFrames) do
-		local shouldBlock = showing and block
+		local shouldBlock = mayBlock
 		if shouldBlock and coachRect and overlaps(frameRect(frame), coachRect) then shouldBlock = false end
 		frame.Active = shouldBlock
 		setInteractable(frame, shouldBlock)
 	end
 	if holeSink then
-		local hasHole = currentHole ~= nil
 		local shouldBlock = showing and block and hasHole and not interactive
 		if shouldBlock and coachRect and overlaps(frameRect(holeSink), coachRect) then shouldBlock = false end
 		holeSink.Visible = showing and block and hasHole and not interactive
@@ -357,6 +353,7 @@ local function configure(opts: {[string]: any}?)
 		Follow = tonumber(source.Follow) or defaults.Follow,
 		FadeTime = tonumber(source.FadeTime) or defaults.FadeTime,
 		Block = if blockValue == nil then defaults.Block else blockValue == true,
+		Advance = source.advance or source.Advance,
 		UnblockAfter = tonumber(source.UnblockAfter) or defaults.UnblockAfter,
 		WaitTarget = tonumber(source.WaitTarget) or defaults.WaitTarget,
 		Ring = if source.Ring == nil then defaults.Ring else source.Ring == true,
@@ -383,8 +380,8 @@ local function setFullScreenDim()
 		frame.Visible = index == 1
 		frame.BackgroundColor3 = settings.DimColor
 		frame.BackgroundTransparency = settings.Dim
-		frame.Active = settings.Block == true
-		setInteractable(frame, settings.Block == true)
+		frame.Active = false
+		setInteractable(frame, false)
 	end
 	if ring then ring.Visible = false end
 	if pointer then pointer.Visible = false; pointer.TextTransparency = 0 end
@@ -392,30 +389,34 @@ local function setFullScreenDim()
 	currentHole = nil
 end
 
-local function enableNextAfterFailure()
-	if timeoutCallback then pcall(timeoutCallback) end
-end
-
 local function renderStep(dt: number, activeToken: number)
 	if not showing or activeToken ~= token or not root or not root.Parent then return end
-	if waitExpired then
-		setFullScreenDim()
-		setBlocking(settings.Block == true, settings.Interactive ~= false)
-		return
-	end
 	local hole, details = resolveTargets()
 	local hasRequestedTargets = #targets > 0
-	if hasRequestedTargets and not hole then
+	if clippedCallback and os.clock() - lastClipCallbackAt >= 0.2 then
+		for _, detail in ipairs(details) do
+			if detail.Reason == "clipped" and detail.Target and detail.Target:IsA("GuiObject") then
+				lastClipCallbackAt = os.clock()
+				pcall(clippedCallback, detail.Target)
+				break
+			end
+		end
+	end
+	local unresolved = false
+	for _, detail in ipairs(details) do if detail.Reason ~= nil then unresolved = true; break end end
+	if hasRequestedTargets and (not hole or unresolved) then
 		setFullScreenDim()
 		reportTargetDetails(details)
 		if os.clock() - lastResolvedAt >= settings.WaitTarget and not timeoutWarned then
-			waitExpired = true
 			timeoutWarned = true
-			if Config.Debug.Tutorial == true then warn(string.format("%s: [Tutorial] step=%s target timeout token=%s path=%s; full-screen dim retained and NEXT enabled", Config.Game.DisplayName, stepName, tostring(activeToken), failedPath)) end
-			enableNextAfterFailure()
+			local first = details[1]
+			for _, detail in ipairs(details) do if detail.Reason ~= nil then first = detail; break end end
+			local path = if first then first.Path else failedPath
+			local children = if first then first.Children else "<none>"
+			warn(string.format("%s: [Tutorial] step=%s target unresolved after WaitTarget token=%s path=%s children=%s; retrying unresolved target", Config.Game.DisplayName, stepName, tostring(stepRunToken), path, children))
 		end
-		setBlocking(settings.Block == true, settings.Interactive ~= false)
-		return
+			setBlocking(false, settings.Interactive ~= false)
+			return
 	end
 	if hasRequestedTargets then
 		if Config.UI.Enabled ~= true or Config.UI.ReducedMotion == true or settings.Instant == true or settings.FadeTime <= 0 then
@@ -547,12 +548,12 @@ local function showInternal(targetList: {any}, opts: {[string]: any}?)
 	configure(opts)
 	markerTarget = if opts and type(opts.marker) == "function" then opts.marker else nil
 	coachRectProvider = if opts and type(opts.coachRect) == "function" then opts.coachRect else nil
-	timeoutCallback = if opts and type(opts.onTargetTimeout) == "function" then opts.onTargetTimeout else nil
+	clippedCallback = if opts and type(opts.onClipped) == "function" then opts.onClipped else nil
+	lastClipCallbackAt = 0
 	stepName = if opts and type(opts.stepId) == "string" then opts.stepId else "?"
 	stepRunToken = tostring(if opts and opts.stepToken ~= nil then opts.stepToken else token)
 	failedPath = if opts and type(opts.targetPath) == "string" then opts.targetPath else "<unresolved>"
 	timeoutWarned = false
-	waitExpired = false
 	lastResolvedAt = os.clock()
 	pointerClock = 0
 	currentHole = nil
@@ -584,12 +585,12 @@ local function showInternal(targetList: {any}, opts: {[string]: any}?)
 		frame.ZIndex = Config.Tutorial.ZIndex.Spotlight
 		frame.BackgroundColor3 = settings.DimColor
 		frame.BackgroundTransparency = settings.Dim
-		frame.Active = settings.Block == true
+		frame.Active = false
 		frame.Visible = true
-		setInteractable(frame, settings.Block == true)
+		setInteractable(frame, false)
 	end
 	arrangeDim(nil)
-	setBlocking(settings.Block == true, settings.Interactive ~= false)
+	setBlocking(false, settings.Interactive ~= false)
 	local activeToken = token
 	if #targets > 0 then
 		local _, details = resolveTargets()
@@ -604,10 +605,8 @@ local function showInternal(targetList: {any}, opts: {[string]: any}?)
 				warnedShowErrors[key] = true
 				warn(string.format("%s: TutorialSpotlight render failed for step %s:\n%s", Config.Game.DisplayName, stepName, tostring(failure)))
 			end
-			waitExpired = true
 			setFullScreenDim()
-			setBlocking(settings.Block == true, settings.Interactive ~= false)
-			enableNextAfterFailure()
+			setBlocking(false, true)
 		end
 	end)
 	if settings.Block and settings.UnblockAfter > 0 then
@@ -631,7 +630,6 @@ end
 function TutorialSpotlight.Show(targetList: {any}, opts: {[string]: any}?)
 	token += 1
 	local activeStep = if opts and type(opts.stepId) == "string" then opts.stepId else "?"
-	if opts and type(opts.onTargetTimeout) == "function" then timeoutCallback = opts.onTargetTimeout end
 	stepName = activeStep
 	stepRunToken = tostring(if opts and opts.stepToken ~= nil then opts.stepToken else token)
 	local ok, failure = xpcall(function()
@@ -645,9 +643,7 @@ function TutorialSpotlight.Show(targetList: {any}, opts: {[string]: any}?)
 		end
 		showing = true
 		setFullScreenDim()
-		waitExpired = true
-		setBlocking(settings.Block == true, settings.Interactive ~= false)
-		enableNextAfterFailure()
+		setBlocking(false, true)
 	end
 end
 
@@ -736,10 +732,9 @@ function TutorialSpotlight.Destroy()
 	targets = {}
 	settings = {}
 	table.clear(loggedTargetStates)
-	table.clear(warnedTargetLookups)
 	markerTarget = nil
 	coachRectProvider = nil
-	timeoutCallback = nil
+	clippedCallback = nil
 end
 
 return TutorialSpotlight

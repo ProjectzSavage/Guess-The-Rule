@@ -31,6 +31,14 @@ if not gui or not gui:IsA("ScreenGui") then
 	warn(string.format("%s: PlayerGui.GuessTheRuleGui was not found; client startup stopped", displayName))
 	return
 end
+local matchHud = gui:FindFirstChild("MatchHUD")
+local roundScreen = matchHud and matchHud:FindFirstChild("RoundScreen")
+local focusLayer = roundScreen and roundScreen:FindFirstChild("FocusLayer")
+local returnButton = (focusLayer and focusLayer:FindFirstChild("ReturnButton")) or (roundScreen and roundScreen:FindFirstChild("ReturnButton"))
+if returnButton and returnButton:IsA("GuiButton") then
+	returnButton:SetAttribute("UIAnimatorSkipBind", true)
+	returnButton.Active = true
+end
 
 local controllers = {
 	UIAnimator = loadController("UIAnimator"),

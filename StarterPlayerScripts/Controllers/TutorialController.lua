@@ -81,10 +81,8 @@ local promptBaseSize: UDim2? = nil
 local tutorialZeroClock: number? = nil
 local exitGeneration = 0
 local roundOptionsReady = false
-local forceNextAfterTargetTimeout = false
 local transitionRunning = false
 local roundStartEmitted = false
-local stepFailureNext = false
 local activeOptionOrder: {{[string]: any}} = {}
 local promptTick: (number, number) -> ()
 local PrepareTutorial: (number) -> ()
@@ -243,56 +241,156 @@ local function targetChildNames(parent: Instance?): string
 	return if ok then children else "<ancestor unavailable>"
 end
 
-local targetPaths: {[string]: {string}} = {
-	GreenPanel = { "MatchHUD", "RoundScreen", "GreenPanel" },
-	RedPanel = { "MatchHUD", "RoundScreen", "RedPanel" },
-	ExamplesPanel = { "MatchHUD", "RoundScreen", "ExamplesPanel" },
-	LockInButton = { "MatchHUD", "RoundScreen", "LockInButton" },
-	ReturnButton = { "MatchHUD", "RoundScreen", "FocusLayer", "ReturnButton" },
-	RuleOptionsContainer = { "MatchHUD", "RulePanel", "RuleOptionsContainer" },
-	FocusHint = { "MatchHUD", "RoundScreen", "FocusLayer", "FocusHint" },
-	BadgeRow = { "MatchHUD", "RevealScreen", "BadgeRow" },
-	PointsLabel = { "MatchHUD", "RevealScreen", "PointsLabel" },
-	RoundPoints = { "MatchHUD", "RevealScreen", "RoundPoints" },
+local targetPaths: {[string]: {Screen: string, Path: {string}}} = {
+	GreenPanel = { Screen = "RoundScreen", Path = { "GreenPanel" } },
+	RedPanel = { Screen = "RoundScreen", Path = { "RedPanel" } },
+	ExamplesPanel = { Screen = "RoundScreen", Path = { "ExamplesPanel" } },
+	LockInButton = { Screen = "RoundScreen", Path = { "LockInButton" } },
+	ReturnButton = { Screen = "RoundScreen", Path = { "FocusLayer", "ReturnButton" } },
+	FocusHint = { Screen = "RoundScreen", Path = { "FocusLayer", "FocusHint" } },
+	RuleOptionsContainer = { Screen = "RulePanel", Path = { "RuleOptionsContainer" } },
+	BadgeRow = { Screen = "RevealScreen", Path = { "BadgeRow" } },
+	PointsLabel = { Screen = "RevealScreen", Path = { "PointsLabel" } },
+	RoundPoints = { Screen = "RevealScreen", Path = { "RoundPoints" } },
+	GridPanel = { Screen = "RoundScreen", Path = { "GridPanel" } },
+	GridContainer = { Screen = "RoundScreen", Path = { "GridPanel", "Container" } },
+	RulePanel = { Screen = "RulePanel", Path = {} },
 }
 
+local uniqueTargetNames = {
+	GreenPanel = true,
+	RedPanel = true,
+	ExamplesPanel = true,
+	LockInButton = true,
+	ReturnButton = true,
+	FocusHint = true,
+	BadgeRow = true,
+	PointsLabel = true,
+	RoundPoints = true,
+	RuleOptionsContainer = true,
+}
+
+local function screenRoot(screenName: string): Instance?
+	if not gui then return nil end
+	local screen = gui:FindFirstChild(screenName)
+	if screen then return screen end
+	local hud = gui:FindFirstChild("MatchHUD")
+	return hud and hud:FindFirstChild(screenName) or nil
+end
+
+local function pathText(screenName: string, parts: {string}): string
+	local prefix = "GuessTheRuleGui."
+	if gui and not gui:FindFirstChild(screenName) and gui:FindFirstChild("MatchHUD") then prefix ..= "MatchHUD." end
+	local suffix = if #parts > 0 then "." .. table.concat(parts, ".") else ""
+	return prefix .. screenName .. suffix
+end
+
+local function targetAccessor(name: string): Instance?
+	if name == "ReturnButton" then return RoundUI.GetReturnButton() end
+	if name == "FocusHint" then return RoundUI.GetFocusHint() end
+	if name == "GridPanel" then return RoundUI.GetGridPanel() end
+	if name == "GridContainer" then return RoundUI.GetGridContainer() end
+	if name == "FocusLayer" then return RoundUI.GetFocusLayer() end
+	return nil
+end
+
 local function resolveGuiTarget(name: string): (Instance?, string, string)
-	if not gui then return nil, "GuessTheRuleGui." .. name, "<ScreenGui unavailable>" end
-	local parts = targetPaths[name] or { name }
-	local path = "GuessTheRuleGui." .. table.concat(parts, ".")
-	local ancestor: Instance = gui
-	for _, part in ipairs(parts) do
-		local ok, child = pcall(function() return ancestor:FindFirstChild(part) end)
-		if not ok or not child then return nil, path, targetChildNames(ancestor) end
-		ancestor = child
+	local config = targetPaths[name]
+	if not config then return nil, "GuessTheRuleGui." .. name, "<no configured screen>" end
+	local triedPath = pathText(config.Screen, config.Path)
+	local accessorValue = targetAccessor(name)
+	if accessorValue and gui and accessorValue:IsDescendantOf(gui) then
+		return accessorValue, triedPath, targetChildNames(accessorValue.Parent)
 	end
-	return ancestor, path, targetChildNames(ancestor.Parent)
+
+	local screen = screenRoot(config.Screen)
+	local lastExisting: Instance? = if screen then screen else gui
+	if screen then
+		if #config.Path == 0 and screen:IsA("GuiObject") then
+			return screen, triedPath, targetChildNames(screen.Parent)
+		end
+		local object: Instance? = screen
+		for _, part in ipairs(config.Path) do
+			local child = object and object:FindFirstChild(part)
+			if not child then break end
+			object = child
+			lastExisting = child
+		end
+		if object and object ~= screen and object:IsA("GuiObject") then
+			return object, triedPath, targetChildNames(object.Parent)
+		end
+		if uniqueTargetNames[name] then
+			local matches = {}
+			for _, descendant in ipairs(screen:GetDescendants()) do
+				if descendant.Name == name then table.insert(matches, descendant) end
+			end
+			if #matches == 1 and matches[1]:IsA("GuiObject") then
+				return matches[1], triedPath, targetChildNames(matches[1].Parent)
+			end
+		end
+	end
+	return nil, triedPath, targetChildNames(lastExisting)
 end
 
 local function resolveTargetInfo(name: string): (GuiObject?, string, string)
 	if name == "@GuideCard" then
 		local id = if tutorialData then tutorialData.GuideCardId else "<missing-id>"
-		local path = "GuessTheRuleGui.MatchHUD.RoundScreen.GridPanel.Container." .. tostring(id)
-		local ok, value = pcall(RoundUI.GetGridCard, id)
 		local parent = RoundUI.GetGridContainer()
-		return if ok and value and value:IsA("GuiObject") then value else nil, path, targetChildNames(parent)
+		local path = (if parent then parent:GetFullName() else "GuessTheRuleGui.RoundScreen.GridPanel.Container") .. ".CardId=" .. tostring(id)
+		local value = RoundUI.GetGridCard(id)
+		return if value and value:IsA("GuiObject") then value else nil, path, targetChildNames(parent)
 	elseif name == "@GuideOption" then
 		local id = if tutorialData then tutorialData.GuideOptionId else "<missing-id>"
-		local path = "GuessTheRuleGui.MatchHUD.RulePanel.RuleOptionsContainer." .. tostring(id)
-		local ok, value = pcall(RoundUI.GetRuleOption, id)
-		local parent = resolveGuiTarget("RuleOptionsContainer")
-		return if ok and value and value:IsA("GuiObject") then value else nil, path, targetChildNames(parent)
+		local value = RoundUI.GetRuleOption(id)
+		local container = resolveGuiTarget("RuleOptionsContainer")
+		local basePath = if container then container:GetFullName() else pathText("RulePanel", { "RuleOptionsContainer" })
+		local path = basePath .. ".OptionId=" .. tostring(id)
+		return if value and value:IsA("GuiObject") then value else nil, path, targetChildNames(container)
 	elseif name == "@FocusCard" then
-		local ok, value = pcall(RoundUI.GetFocusCard)
-		return if ok and value and value:IsA("GuiObject") then value else nil, "GuessTheRuleGui.MatchHUD.RoundScreen.FocusLayer.FocusedCardClone", targetChildNames(RoundUI.GetFocusLayer())
+		local value = RoundUI.GetFocusCard()
+		local path = if value then value:GetFullName() else "GuessTheRuleGui.RoundScreen.FocusLayer.FocusedCardClone"
+		return if value and value:IsA("GuiObject") then value else nil, path, targetChildNames(RoundUI.GetFocusLayer())
 	end
 	local value, path, children = resolveGuiTarget(name)
 	return if value and value:IsA("GuiObject") then value else nil, path, children
 end
 
-local function resolveTarget(name: string): GuiObject?
-	local target = resolveTargetInfo(name)
-	return target
+local function auditTutorialTargets()
+	if Config.Debug.Tutorial ~= true then return end
+	for name in pairs(targetPaths) do
+		local target, path = resolveGuiTarget(name)
+		local found = target ~= nil and target:IsA("GuiObject")
+		local fullName = if found then target:GetFullName() else "<none>"
+		local visible = if found then tostring((target :: GuiObject).Visible) else "<none>"
+		local position = if found then tostring((target :: GuiObject).AbsolutePosition) else "<none>"
+		local size = if found then tostring((target :: GuiObject).AbsoluteSize) else "<none>"
+		print(string.format("%s: [Tutorial] audit target=%s found=%s path=%s fullName=%s Visible=%s AbsolutePosition=%s AbsoluteSize=%s", Config.Game.DisplayName, name, if found then "yes" else "no", path, fullName, visible, position, size))
+	end
+end
+
+local function scrollIntoView(guiObject: GuiObject)
+	local scroller: ScrollingFrame? = nil
+	local ancestor = guiObject.Parent
+	while ancestor do
+		if ancestor:IsA("ScrollingFrame") then scroller = ancestor; break end
+		ancestor = ancestor.Parent
+	end
+	if not scroller or not guiObject.Parent then return end
+	local margin = 8
+	local viewportLeft = scroller.AbsolutePosition.X + margin
+	local viewportTop = scroller.AbsolutePosition.Y + margin
+	local viewportRight = scroller.AbsolutePosition.X + scroller.AbsoluteSize.X - margin
+	local viewportBottom = scroller.AbsolutePosition.Y + scroller.AbsoluteSize.Y - margin
+	local objectLeft = guiObject.AbsolutePosition.X
+	local objectTop = guiObject.AbsolutePosition.Y
+	local objectRight = objectLeft + guiObject.AbsoluteSize.X
+	local objectBottom = objectTop + guiObject.AbsoluteSize.Y
+	local dx = if objectLeft < viewportLeft then objectLeft - viewportLeft elseif objectRight > viewportRight then objectRight - viewportRight else 0
+	local dy = if objectTop < viewportTop then objectTop - viewportTop elseif objectBottom > viewportBottom then objectBottom - viewportBottom else 0
+	if dx == 0 and dy == 0 then return end
+	local maximum = scroller.AbsoluteCanvasSize - scroller.AbsoluteWindowSize
+	local desired = scroller.CanvasPosition + Vector2.new(dx, dy)
+	scroller.CanvasPosition = Vector2.new(math.clamp(desired.X, 0, math.max(0, maximum.X)), math.clamp(desired.Y, 0, math.max(0, maximum.Y)))
 end
 
 local function getStepIndex(stepId: string): number?
@@ -833,10 +931,9 @@ local function showCoachStep(step: {[string]: any}, index: number, stepCount: nu
 		if not ok then warnStepFailure(step.id, "coach body", failure) end
 	end
 	local nextOk, nextFailure = pcall(setNextButton, step)
-	stepFailureNext = not nextOk
 	if not nextOk then
 		warnStepFailure(step.id, "coach NextButton", debug.traceback(tostring(nextFailure), 2))
-		if nextButton then nextButton.Visible = true; setButtonEnabled(nextButton, true) end
+		if step.advance == "next" and nextButton then nextButton.Visible = true; setButtonEnabled(nextButton, true) end
 	end
 	if skipButton then
 		pcall(function()
@@ -883,41 +980,90 @@ local function emitTutorialRoundStartOnce()
 	uiController.Emit("RoundStart", payload)
 end
 
+local function debugRuleOptions()
+	if Config.Debug.Tutorial ~= true or not tutorialData then return end
+	local guideId = tutorialData.GuideOptionId
+	local guideText = "<missing>"
+	local expectedMatches = false
+	for _, option in ipairs(activeOptionOrder) do
+		if option.id == guideId then guideText = tostring(option.text); expectedMatches = option.text == tutorialData.RuleText end
+	end
+	print(string.format("%s: [Tutorial] Rule guide id=%s text=%s RuleText=%s matches=%s", Config.Game.DisplayName, tostring(guideId), guideText, tostring(tutorialData.RuleText), tostring(expectedMatches)))
+	for _, option in ipairs(activeOptionOrder) do
+		local object = RoundUI.GetRuleOption(option.id)
+		local visible = "no-instance"
+		local position = "none"
+		local size = "none"
+		local shownText = tostring(option.text)
+		if object then
+			visible = tostring(object.Visible)
+			position = tostring(object.AbsolutePosition)
+			size = tostring(object.AbsoluteSize)
+			if object:IsA("TextButton") then shownText = object.Text
+			else
+				local label = object:FindFirstChildWhichIsA("TextLabel", true)
+				if label then shownText = label.Text end
+			end
+		end
+		print(string.format("%s: [Tutorial] Rule option id=%s text=%s Visible=%s AbsolutePosition=%s AbsoluteSize=%s", Config.Game.DisplayName, tostring(option.id), shownText, visible, position, size))
+	end
+end
+
 local function runStepSideEffects(step: {[string]: any}, previousStep: {[string]: any}?)
 	if previousStep and previousStep.id == "Welcome" and step.id == "Green" then
 		emitTutorialRoundStartOnce()
+		auditTutorialTargets()
 	end
 	local isPickStep = step.id == "Pick" or step.id == "Review"
+	if tutorialData and type(RoundUI.SetTutorialTargetIds) == "function" then RoundUI.SetTutorialTargetIds(tutorialData.GuideCardId, tutorialData.GuideOptionId) end
 	if isPickStep and Config.Tutorial.LockPickToGuide == true and tutorialData then
 		RoundUI.SetTutorialCardFilter(function(cardId: string): boolean return cardId == tutorialData.GuideCardId end)
 	else
 		RoundUI.SetTutorialCardFilter(nil)
 	end
+	if step.id == "Rule" and tutorialData and Config.Tutorial.LockRuleToGuide == true then
+		RoundUI.SetTutorialOptionFilter(function(optionId: string): boolean return optionId == tutorialData.GuideOptionId end)
+	else
+		RoundUI.SetTutorialOptionFilter(nil)
+	end
 	if step.id == "Pick" and tutorialData then RoundUI.ScrollToCard(tutorialData.GuideCardId, false) end
+	if step.id == "Rule" and tutorialData then
+		debugRuleOptions()
+		local expectedToken = stepToken
+		local deadline = os.clock() + math.max(0, tonumber(Config.Tutorial.Spotlight.WaitTarget) or 0)
+		task.spawn(function()
+			while active and not exiting and stepToken == expectedToken and currentStep == step and os.clock() <= deadline do
+				local option = RoundUI.GetRuleOption(tutorialData.GuideOptionId)
+				if option and option:IsA("GuiObject") and option.Parent then
+					scrollIntoView(option)
+					return
+				end
+				RunService.Heartbeat:Wait()
+			end
+		end)
+	end
 	if step.id == "Grow" and previousStep and previousStep.id == "Points" then beginGrow(flowToken) end
 	if bindStepEventListener then bindStepEventListener(stepToken) end
 end
 
 local function forceStepUsable(step: {[string]: any}, token: number)
 	if token ~= stepToken or not active or exiting then return end
-	local canAdvance = step.advance == "next" or stepFailureNext
-	local ok, failure = xpcall(function()
+	pcall(function()
 		enforceCoachLayer()
 		if coachFrame then
-			coachFrame.Visible = true
-			coachFrame.Active = true
+			if not coachFrame.Visible then coachFrame.Visible = true end
+			if not coachFrame.Active then coachFrame.Active = true end
 			setInteractable(coachFrame, true)
 		end
-		if canAdvance and nextButton then
+		if skipButton and (not skipButton.Visible or not skipButton.Active) then
+			skipButton.Visible = true
+			setButtonEnabled(skipButton, true)
+		end
+		if step.advance == "next" and nextButton then
 			nextButton.Visible = true
 			setButtonEnabled(nextButton, true)
 		end
-	end, debug.traceback)
-	if not ok then
-		warnStepFailure(step.id, "control recovery", failure)
-		if coachFrame then pcall(function() coachFrame.Visible = true; coachFrame.Active = true end) end
-		if canAdvance and nextButton then pcall(function() nextButton.Visible = true; nextButton.Active = true; nextButton.AutoButtonColor = true end) end
-	end
+	end)
 end
 
 goToStep = function(index: number, expectedToken: number?, requestedExitReason: string?)
@@ -936,7 +1082,6 @@ goToStep = function(index: number, expectedToken: number?, requestedExitReason: 
 	coachIndex = index
 	currentStep = step
 	currentStepId = step.id
-	forceNextAfterTargetTimeout = false
 	tutorialTimeline(string.format("goToStep begin step=%s index=%d token=%d", step.id, index, currentStepToken))
 	local success, failure = xpcall(function()
 		local hideOk, hideFailure = xpcall(function() TutorialSpotlight.Hide(true) end, debug.traceback)
@@ -949,7 +1094,6 @@ goToStep = function(index: number, expectedToken: number?, requestedExitReason: 
 		tutorialTimeline(string.format("coach text set step=%s token=%d", step.id, currentStepToken))
 		if not coachOk then
 			warnStepFailure(step.id, "coach update", coachFailure)
-			stepFailureNext = true
 			forceStepUsable(step, currentStepToken)
 		end
 		if currentStepToken ~= stepToken or not active or exiting then return end
@@ -962,7 +1106,6 @@ goToStep = function(index: number, expectedToken: number?, requestedExitReason: 
 		else
 			tutorialTimeline(string.format("side effects failed step=%s token=%d", step.id, currentStepToken))
 			warnStepFailure(step.id, "step side effects", sideEffectsFailure)
-			stepFailureNext = true
 			forceStepUsable(step, currentStepToken)
 		end
 		if currentStepToken ~= stepToken or not active or exiting then return end
@@ -970,6 +1113,13 @@ goToStep = function(index: number, expectedToken: number?, requestedExitReason: 
 		tutorialTimeline(string.format("Spotlight.Show begin step=%s token=%d", step.id, currentStepToken))
 		local showOk, showFailure = xpcall(function()
 			local targetsForStep = currentStepTargets(step, currentStepToken)
+			if Config.Debug.Tutorial == true and step.spot and type(step.spot.targets) == "table" then
+				for _, tokenName in ipairs(step.spot.targets) do
+					local resolved, targetPath, children = resolveTargetInfo(tokenName)
+					print(string.format("%s: [Tutorial] audit step=%d target=%s path=%s resolved=%s", Config.Game.DisplayName, index, tokenName, targetPath, if resolved then "yes" else "no"))
+					print(string.format("%s: [Tutorial] audit detail step=%d target=%s children=%s", Config.Game.DisplayName, index, tokenName, children))
+				end
+			end
 			local spotOptions = if step.spot then table.clone(step.spot) else {
 				Dim = 1,
 				Block = false,
@@ -980,6 +1130,8 @@ goToStep = function(index: number, expectedToken: number?, requestedExitReason: 
 			}
 			spotOptions.stepId = step.id
 			spotOptions.stepToken = currentStepToken
+			spotOptions.advance = step.advance
+			spotOptions.onClipped = function(target: GuiObject) scrollIntoView(target) end
 			spotOptions.targetPath = if step.id == "Pick" then "GuessTheRuleGui.MatchHUD.RoundScreen.GridPanel.Container" else table.concat((function()
 				local paths = {}
 				for _, targetName in ipairs(if step.spot then step.spot.targets else {}) do
@@ -994,45 +1146,46 @@ goToStep = function(index: number, expectedToken: number?, requestedExitReason: 
 				if not coachFrame or not coachFrame.Visible then return nil end
 				return { X = coachFrame.AbsolutePosition.X, Y = coachFrame.AbsolutePosition.Y, W = coachFrame.AbsoluteSize.X, H = coachFrame.AbsoluteSize.Y }
 			end
-			if step.spot then
-				spotOptions.onTargetTimeout = function()
-					if currentStepToken == stepToken and currentStep == step then
-					forceNextAfterTargetTimeout = true
-					stepFailureNext = true
-					forceStepUsable(step, currentStepToken)
-					if nextButton and nextButton:IsA("TextButton") then nextButton.Text = "NEXT" end
-					debugTutorial("spotlight target timeout; NEXT enabled for " .. step.id)
-				end
-				end
-			end
+
 			TutorialSpotlight.Show(targetsForStep, spotOptions)
 		end, debug.traceback)
 		tutorialTimeline(string.format("Spotlight.Show end step=%s token=%d", step.id, currentStepToken))
 		if not showOk then
 			warnStepFailure(step.id, "Spotlight.Show", showFailure)
-			stepFailureNext = true
 			forceStepUsable(step, currentStepToken)
 		end
 
 		if Config.Debug.Tutorial == true and step.id == "Welcome" then debugTutorial("Welcome visible") end
 		task.delay(2, function()
 			if currentStepToken ~= stepToken or not active or exiting then return end
-			local stepStillCurrent = currentStep
-			if not stepStillCurrent then return end
-			local nextExpected = stepStillCurrent.advance == "next" or stepFailureNext
-			local needsRepair = not coachFrame or not coachFrame.Visible
-			if nextExpected and nextButton then needsRepair = needsRepair or not nextButton.Visible or not nextButton.Active end
-			if needsRepair then
-				tutorialTimeline(string.format("watchdog fired step=%s token=%d", step.id, currentStepToken))
-				warn(string.format("%s: [Tutorial] watchdog restored coach controls for step %s", Config.Game.DisplayName, step.id))
-				forceStepUsable(step, currentStepToken)
+			local current = currentStep
+			if not current then return end
+			local repaired = {}
+			if coachFrame and not coachFrame.Visible then
+				coachFrame.Visible = true
+				table.insert(repaired, "coach")
+			end
+			if skipButton and not skipButton.Visible then
+				skipButton.Visible = true
+				table.insert(repaired, "skip")
+			end
+			if current.advance == "next" and nextButton then
+				if not nextButton.Visible then nextButton.Visible = true; table.insert(repaired, "next-visible") end
+				if not nextButton.Active then nextButton.Active = true; table.insert(repaired, "next-active") end
+				local interactable = true
+				pcall(function() interactable = nextButton.Interactable end)
+				if not interactable then setInteractable(nextButton, true); table.insert(repaired, "next-interactable") end
+			end
+			if #repaired > 0 then
+				local repairs = table.concat(repaired, ",")
+				tutorialTimeline(string.format("watchdog restored step=%s controls=%s", current.id, repairs))
+				warn(string.format("%s: [Tutorial] watchdog restored %s for step %s", Config.Game.DisplayName, repairs, current.id))
 			end
 		end)
 	end, debug.traceback)
 	transitionRunning = false
 	if not success then
 		warnStepFailure(step.id, "goToStep", failure)
-		stepFailureNext = true
 		forceStepUsable(step, currentStepToken)
 	end
 end
@@ -1154,8 +1307,7 @@ end
 exitTutorial = function(reason: string, withFade: boolean, showToast: boolean)
 	transitionRunning = false
 	RoundUI.SetTutorialCardFilter(nil)
-	forceNextAfterTargetTimeout = false
-	stepFailureNext = false
+	RoundUI.SetTutorialOptionFilter(nil)
 	roundStartEmitted = false
 	if exiting then
 		if reason == "destroyed" then
@@ -1272,6 +1424,11 @@ end
 
 local function prepareHighlightTargetEvent(state: string, cardId: string?)
 	if not active or exiting then return end
+	if currentStep and currentStep.id == "Review" and (state == "Returning" or state == "Browsing") then
+		local pickIndex = getStepIndex("Pick")
+		if pickIndex then goToStep(pickIndex, stepToken) end
+		return
+	end
 	if state == "Focused" then
 		local currentFocus = RoundUI.GetFocusCard()
 		if not currentFocus then return end
@@ -1494,7 +1651,7 @@ onNextActivated = function(expectedToken: number?)
 	local clickToken = expectedToken or stepToken
 	if clickToken ~= stepToken then return end
 	local step = currentStep
-	if step.advance ~= "next" and not forceNextAfterTargetTimeout and not stepFailureNext then return end
+	if step.advance ~= "next" then return end
 	local nextIndex = resolveStepIndexAfterNext(step)
 	if nextIndex then goToStep(nextIndex, clickToken) end
 end
@@ -1633,6 +1790,7 @@ local function loadTutorialData(): boolean
 	end
 	tutorialData = result
 	activeOptionOrder = result.Options
+	if type(RoundUI.SetTutorialTargetIds) == "function" then RoundUI.SetTutorialTargetIds(result.GuideCardId, result.GuideOptionId) end
 	return true
 end
 
