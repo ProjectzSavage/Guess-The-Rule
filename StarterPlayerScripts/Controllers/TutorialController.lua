@@ -51,6 +51,7 @@ local tutorialModeSet = false
 local matchEmitted = false
 local currentState = "Idle"
 local confirmContext: string? = nil
+local confirmStepToken: number? = nil
 local flowToken = 0
 local stepToken = 0
 local preparationToken = 0
@@ -81,18 +82,21 @@ local tutorialZeroClock: number? = nil
 local exitGeneration = 0
 local roundOptionsReady = false
 local forceNextAfterTargetTimeout = false
+local transitionRunning = false
+local roundStartEmitted = false
+local stepFailureNext = false
 local activeOptionOrder: {{[string]: any}} = {}
 local promptTick: (number, number) -> ()
 local PrepareTutorial: (number) -> ()
 local beginTutorialAtZero: (number) -> ()
 local runPreparedTutorial: (number) -> ()
-local setStepIndex: (number) -> ()
+local goToStep: (number, number?, string?) -> ()
 local advanceToEvent: (string) -> ()
 local onTutorialSend: (string, any) -> ()
 local exitTutorial: (string, boolean, boolean) -> ()
 local abortSilently: () -> ()
 local beginGrow: (number) -> ()
-local onNextActivated: () -> ()
+local onNextActivated: (number?) -> ()
 local updateCoachPlacement: () -> ()
 
 local function warnOnce(key: string, message: string)
@@ -107,6 +111,15 @@ local function debugTutorial(label: string)
 		elseif promptEndsAt then Workspace:GetServerTimeNow() - promptEndsAt
 		else 0
 	print(string.format("%s: [Tutorial +%.3fs] %s", Config.Game.DisplayName, elapsed, label))
+end
+
+local function tutorialTimeline(label: string)
+	if Config.Debug.Tutorial ~= true then return end
+	print(string.format("%s: [Tutorial os.clock=%.6f] %s", Config.Game.DisplayName, os.clock(), label))
+end
+
+local function warnStepFailure(stepId: string, phase: string, failure: any)
+	warnOnce("step:" .. stepId .. ":" .. phase, string.format("%s failed for step %s:\n%s", phase, stepId, tostring(failure)))
 end
 
 local function childNames(parent: Instance?): string
@@ -159,6 +172,19 @@ local function setRootZ(frame: GuiObject?, value: number)
 	for _, descendant in ipairs(frame:GetDescendants()) do
 		if descendant:IsA("GuiObject") then descendant.ZIndex = value + 1 end
 	end
+end
+
+local function enforceCoachLayer()
+	if not coachFrame then return end
+	if gui and coachFrame.Parent ~= gui then coachFrame.Parent = gui end
+	coachFrame.ZIndex = Config.Tutorial.ZIndex.Coach
+	for _, descendant in ipairs(coachFrame:GetDescendants()) do
+		if descendant:IsA("GuiObject") and descendant.ZIndex < Config.Tutorial.ZIndex.Coach + 1 then
+			descendant.ZIndex = Config.Tutorial.ZIndex.Coach + 1
+		end
+	end
+	coachFrame.Active = true
+	setInteractable(coachFrame, true)
 end
 
 local function addTween(tween: Tween): Tween
@@ -783,73 +809,50 @@ local function setNextButton(step: {[string]: any})
 	end
 end
 
-setStepIndex = function(index: number)
-	if not active or exiting or not tutorialData or index < 1 or index > #tutorialData.Coach.Steps or index <= coachIndex then return end
-	stepToken += 1
-	local currentStepToken = stepToken
-	if bindStepEventListener then bindStepEventListener(currentStepToken) end
-	coachIndex = index
-	forceNextAfterTargetTimeout = false
-	currentStep = tutorialData.Coach.Steps[index]
-	currentStepId = currentStep.id
-	local step = currentStep
-	if step.id == "Pick" and tutorialData then
-		RoundUI.ScrollToCard(tutorialData.GuideCardId, false)
-	end
-	local isPickStep = step.id == "Pick" or step.id == "Review"
-	if isPickStep and Config.Tutorial.LockPickToGuide == true and tutorialData then
-		RoundUI.SetTutorialCardFilter(function(cardId: string): boolean return cardId == tutorialData.GuideCardId end)
-	else
-		RoundUI.SetTutorialCardFilter(nil)
-	end
-	local targetsForStep = currentStepTargets(step, currentStepToken)
-	local spotOptions = if step.spot then table.clone(step.spot) else nil
-	if step.id == "Pick" then
-		targetsForStep = { {
-			token = "GridContainer",
-			path = "GuessTheRuleGui.MatchHUD.RoundScreen.GridPanel.Container",
-			resolve = function() return RoundUI.GetGridContainer() end,
-			children = function() return targetChildNames(RoundUI.GetGridPanel()) end,
-			stepToken = currentStepToken,
-		} }
-		if spotOptions then
-			spotOptions.marker = function() return RoundUI.GetGridCard(tutorialData.GuideCardId) end
-		end
-	end
-	if step.spot and step.spot.dim == true then
-		if spotOptions then
-			spotOptions.stepId = step.id
-			spotOptions.stepToken = currentStepToken
-			spotOptions.targetPath = if step.id == "Pick" then "GuessTheRuleGui.MatchHUD.RoundScreen.GridPanel.Container" else table.concat((function() local values = {}; for _, name in ipairs(step.spot.targets) do local _, path = resolveTargetInfo(name); table.insert(values, path) end; return values end)(), ", ")
-			spotOptions.onTargetTimeout = function()
-				if currentStepToken == stepToken and currentStep == step then
-					forceNextAfterTargetTimeout = true
-					if nextButton then nextButton.Visible = true; setButtonEnabled(nextButton, true); if nextButton:IsA("TextButton") then nextButton.Text = "NEXT" end end
-					debugTutorial("spotlight target timeout; NEXT enabled for " .. step.id)
-				end
-			end
-		end
-		TutorialSpotlight.Show(targetsForStep, spotOptions)
-	else
-		TutorialSpotlight.Hide(true)
-	end
-	if stepLabel then stepLabel.Text = string.format("STEP %d/%d", index, #tutorialData.Coach.Steps) end
-	if coachBodyLabel then
-		coachBodyLabel.RichText = true
-		coachBodyLabel.TextWrapped = true
-		local body = substituteText(tostring(step.text or ""))
-		if uiAnimator and type(uiAnimator.FadeText) == "function" then uiAnimator.FadeText(coachBodyLabel, body) else coachBodyLabel.Text = body end
-	end
-	setNextButton(step)
-	if skipButton then skipButton.Visible = true; setButtonEnabled(skipButton, true) end
+local function showCoachStep(step: {[string]: any}, index: number, stepCount: number)
 	if coachFrame then
-		if Config.Tutorial.Coach.Movable ~= true and not coachFrame.Visible and uiAnimator and type(uiAnimator.Open) == "function" then
-			uiAnimator.Open(coachFrame)
-		else
-			coachFrame.Visible = true
-		end
+		coachFrame.Visible = true
 		coachFrame.Active = true
 		setInteractable(coachFrame, true)
+	end
+	if stepLabel then
+		local ok, failure = pcall(function() stepLabel.Text = string.format("STEP %d/%d", index, stepCount) end)
+		if not ok then warnStepFailure(step.id, "coach step label", debug.traceback(tostring(failure), 2)) end
+	end
+	if coachBodyLabel then
+		local ok, failure = xpcall(function()
+			local body = substituteText(tostring(step.text or ""))
+			coachBodyLabel.RichText = true
+			coachBodyLabel.TextWrapped = true
+			local shown = false
+			if uiAnimator and type(uiAnimator.FadeText) == "function" then
+				shown = pcall(uiAnimator.FadeText, coachBodyLabel, body)
+			end
+			if not shown then coachBodyLabel.Text = body end
+		end, debug.traceback)
+		if not ok then warnStepFailure(step.id, "coach body", failure) end
+	end
+	local nextOk, nextFailure = pcall(setNextButton, step)
+	stepFailureNext = not nextOk
+	if not nextOk then
+		warnStepFailure(step.id, "coach NextButton", debug.traceback(tostring(nextFailure), 2))
+		if nextButton then nextButton.Visible = true; setButtonEnabled(nextButton, true) end
+	end
+	if skipButton then
+		pcall(function()
+			skipButton.Visible = true
+			setButtonEnabled(skipButton, true)
+		end)
+	end
+	if coachFrame then
+		coachFrame.Visible = true
+		coachFrame.Active = true
+		setInteractable(coachFrame, true)
+	end
+	enforceCoachLayer()
+	if Config.Tutorial.Coach.Movable ~= true and coachFrame and uiAnimator and type(uiAnimator.Open) == "function" then
+		pcall(uiAnimator.Open, coachFrame)
+		coachFrame.Visible = true
 	end
 	playSound("TutorialStep")
 	updateCoachPlacement()
@@ -859,7 +862,184 @@ setStepIndex = function(index: number)
 			task.defer(updateCoachPlacement)
 		end)
 	end
-	if Config.Debug.Tutorial == true and step.id == "Welcome" then debugTutorial("Welcome visible") end
+end
+
+local function emitTutorialRoundStartOnce()
+	if roundStartEmitted then return end
+	roundStartEmitted = true
+	if not uiController or type(uiController.Emit) ~= "function" then error("UIController.Emit is unavailable for tutorial RoundStart") end
+	local introEndsAt = Workspace:GetServerTimeNow() + Config.Tutorial.IntroSeconds
+	local pickEndsAt = introEndsAt + Config.Tutorial.NoTimeout
+	local payload = {
+		round = 1,
+		totalRounds = 1,
+		isPractice = false,
+		green = table.clone(tutorialData.Green),
+		red = table.clone(tutorialData.Red),
+		grid = table.clone(tutorialData.Grid),
+		introEndsAt = introEndsAt,
+		pickEndsAt = pickEndsAt,
+	}
+	local token = flowToken
+	task.spawn(function()
+		if token ~= flowToken or not active or exiting then return end
+		local ok, failure = xpcall(function() uiController.Emit("RoundStart", payload) end, debug.traceback)
+		if not ok then warnStepFailure("Green", "RoundStart emit", failure) end
+	end)
+end
+
+local function runStepSideEffects(step: {[string]: any}, previousStep: {[string]: any}?)
+	if previousStep and previousStep.id == "Welcome" and step.id == "Green" then
+		emitTutorialRoundStartOnce()
+	end
+	local isPickStep = step.id == "Pick" or step.id == "Review"
+	if isPickStep and Config.Tutorial.LockPickToGuide == true and tutorialData then
+		RoundUI.SetTutorialCardFilter(function(cardId: string): boolean return cardId == tutorialData.GuideCardId end)
+	else
+		RoundUI.SetTutorialCardFilter(nil)
+	end
+	if step.id == "Pick" and tutorialData then RoundUI.ScrollToCard(tutorialData.GuideCardId, false) end
+	if step.id == "Grow" and previousStep and previousStep.id == "Points" then beginGrow(flowToken) end
+	if bindStepEventListener then bindStepEventListener(stepToken) end
+end
+
+local function forceStepUsable(step: {[string]: any}, token: number)
+	if token ~= stepToken or not active or exiting then return end
+	local canAdvance = step.advance == "next" or stepFailureNext
+	local ok, failure = xpcall(function()
+		enforceCoachLayer()
+		if coachFrame then
+			coachFrame.Visible = true
+			coachFrame.Active = true
+			setInteractable(coachFrame, true)
+		end
+		if canAdvance and nextButton then
+			nextButton.Visible = true
+			setButtonEnabled(nextButton, true)
+		end
+	end, debug.traceback)
+	if not ok then
+		warnStepFailure(step.id, "control recovery", failure)
+		if coachFrame then pcall(function() coachFrame.Visible = true; coachFrame.Active = true end) end
+		if canAdvance and nextButton then pcall(function() nextButton.Visible = true; nextButton.Active = true; nextButton.AutoButtonColor = true end) end
+	end
+end
+
+goToStep = function(index: number, expectedToken: number?, requestedExitReason: string?)
+	if transitionRunning or not active or exiting or not tutorialData then return end
+	if expectedToken ~= nil and expectedToken ~= stepToken then return end
+	if index < 1 then return end
+	if index > #tutorialData.Coach.Steps then
+		exitTutorial(requestedExitReason or (if currentStep and currentStep.id == "Finish" then "finished" else "skipped"), true, true)
+		return
+	end
+	transitionRunning = true
+	local previousStep = currentStep
+	local step = tutorialData.Coach.Steps[index]
+	stepToken += 1
+	local currentStepToken = stepToken
+	coachIndex = index
+	currentStep = step
+	currentStepId = step.id
+	forceNextAfterTargetTimeout = false
+	tutorialTimeline(string.format("goToStep begin step=%s index=%d token=%d", step.id, index, currentStepToken))
+	local success, failure = xpcall(function()
+		local hideOk, hideFailure = xpcall(function() TutorialSpotlight.Hide(true) end, debug.traceback)
+		if not hideOk then warnStepFailure(step.id, "previous spotlight hide", hideFailure) end
+		if currentStepToken ~= stepToken or not active or exiting then return end
+
+		local coachOk, coachFailure = xpcall(function()
+			showCoachStep(step, index, #tutorialData.Coach.Steps)
+		end, debug.traceback)
+		tutorialTimeline(string.format("coach text set step=%s token=%d", step.id, currentStepToken))
+		if not coachOk then
+			warnStepFailure(step.id, "coach update", coachFailure)
+			stepFailureNext = true
+			forceStepUsable(step, currentStepToken)
+		end
+		if currentStepToken ~= stepToken or not active or exiting then return end
+
+		local sideEffectsOk, sideEffectsFailure = xpcall(function()
+			runStepSideEffects(step, previousStep)
+		end, debug.traceback)
+		if sideEffectsOk then
+			tutorialTimeline(string.format("side effects success step=%s token=%d", step.id, currentStepToken))
+		else
+			tutorialTimeline(string.format("side effects failed step=%s token=%d", step.id, currentStepToken))
+			warnStepFailure(step.id, "step side effects", sideEffectsFailure)
+			stepFailureNext = true
+			forceStepUsable(step, currentStepToken)
+		end
+		if currentStepToken ~= stepToken or not active or exiting then return end
+
+		tutorialTimeline(string.format("Spotlight.Show begin step=%s token=%d", step.id, currentStepToken))
+		local showOk, showFailure = xpcall(function()
+			local targetsForStep = currentStepTargets(step, currentStepToken)
+			local spotOptions = if step.spot then table.clone(step.spot) else {
+				Dim = 1,
+				Block = false,
+				Interactive = true,
+				Ring = false,
+				Pointer = false,
+				Instant = true,
+			}
+			spotOptions.stepId = step.id
+			spotOptions.stepToken = currentStepToken
+			spotOptions.targetPath = if step.id == "Pick" then "GuessTheRuleGui.MatchHUD.RoundScreen.GridPanel.Container" else table.concat((function()
+				local paths = {}
+				for _, targetName in ipairs(if step.spot then step.spot.targets else {}) do
+					if type(targetName) == "string" then local _, path = resolveTargetInfo(targetName); table.insert(paths, path) end
+				end
+				return paths
+			end)(), ", ")
+			if step.id == "Pick" then
+				spotOptions.marker = function() return RoundUI.GetGridCard(tutorialData.GuideCardId) end
+			end
+			spotOptions.coachRect = function()
+				if not coachFrame or not coachFrame.Visible then return nil end
+				return { X = coachFrame.AbsolutePosition.X, Y = coachFrame.AbsolutePosition.Y, W = coachFrame.AbsoluteSize.X, H = coachFrame.AbsoluteSize.Y }
+			end
+			if step.spot then
+				spotOptions.onTargetTimeout = function()
+					if currentStepToken == stepToken and currentStep == step then
+					forceNextAfterTargetTimeout = true
+					stepFailureNext = true
+					forceStepUsable(step, currentStepToken)
+					if nextButton and nextButton:IsA("TextButton") then nextButton.Text = "NEXT" end
+					debugTutorial("spotlight target timeout; NEXT enabled for " .. step.id)
+				end
+				end
+			end
+			TutorialSpotlight.Show(targetsForStep, spotOptions)
+		end, debug.traceback)
+		tutorialTimeline(string.format("Spotlight.Show end step=%s token=%d", step.id, currentStepToken))
+		if not showOk then
+			warnStepFailure(step.id, "Spotlight.Show", showFailure)
+			stepFailureNext = true
+			forceStepUsable(step, currentStepToken)
+		end
+
+		if Config.Debug.Tutorial == true and step.id == "Welcome" then debugTutorial("Welcome visible") end
+		task.delay(2, function()
+			if currentStepToken ~= stepToken or not active or exiting then return end
+			local stepStillCurrent = currentStep
+			if not stepStillCurrent then return end
+			local nextExpected = stepStillCurrent.advance == "next" or stepFailureNext
+			local needsRepair = not coachFrame or not coachFrame.Visible
+			if nextExpected and nextButton then needsRepair = needsRepair or not nextButton.Visible or not nextButton.Active end
+			if needsRepair then
+				tutorialTimeline(string.format("watchdog fired step=%s token=%d", step.id, currentStepToken))
+				warn(string.format("%s: [Tutorial] watchdog restored coach controls for step %s", Config.Game.DisplayName, step.id))
+				forceStepUsable(step, currentStepToken)
+			end
+		end)
+	end, debug.traceback)
+	transitionRunning = false
+	if not success then
+		warnStepFailure(step.id, "goToStep", failure)
+		stepFailureNext = true
+		forceStepUsable(step, currentStepToken)
+	end
 end
 
 advanceToEvent = function(eventName: string)
@@ -869,7 +1049,7 @@ advanceToEvent = function(eventName: string)
 		if step.advance == "event" and step.event == eventName then eventStepIndex = index; break end
 	end
 	if not eventStepIndex then return end
-	if coachIndex == eventStepIndex then setStepIndex(eventStepIndex + 1) end
+	if coachIndex == eventStepIndex then goToStep(eventStepIndex + 1, stepToken) end
 end
 
 local function resolveStepIndexAfterNext(step: {[string]: any}): number?
@@ -881,6 +1061,7 @@ end
 local function showConfirm(context: string)
 	if not confirmFrame then return end
 	confirmContext = context
+	confirmStepToken = stepToken
 	confirmFrame.Visible = true
 	confirmFrame.Active = true
 	setInteractable(confirmFrame, true)
@@ -944,8 +1125,10 @@ local function finishExit(token: number, toastText: string?, wasRealAbort: boole
 	active = false
 	promptActive = false
 	exiting = false
+	transitionRunning = false
 	currentState = "Idle"
 	confirmContext = nil
+	confirmStepToken = nil
 	currentStep = nil
 	currentStepId = nil
 	coachIndex = 0
@@ -974,8 +1157,11 @@ local function finishExit(token: number, toastText: string?, wasRealAbort: boole
 end
 
 exitTutorial = function(reason: string, withFade: boolean, showToast: boolean)
+	transitionRunning = false
 	RoundUI.SetTutorialCardFilter(nil)
 	forceNextAfterTargetTimeout = false
+	stepFailureNext = false
+	roundStartEmitted = false
 	if exiting then
 		if reason == "destroyed" then
 			flowToken += 1
@@ -1056,6 +1242,7 @@ local function onConfirmNo()
 	if not active or not confirmContext then return end
 	local context = confirmContext
 	confirmContext = nil
+	confirmStepToken = nil
 	setFrameClosed(confirmFrame)
 	if context == "Prompt" and currentState == "PromptConfirm" then
 		currentState = "Prompt"
@@ -1069,13 +1256,21 @@ local function onConfirmYes()
 	if not active or not confirmContext then return end
 	local context = confirmContext
 	confirmContext = nil
+	local tokenAtConfirm = confirmStepToken
+	confirmStepToken = nil
 	if context == "Prompt" and currentState ~= "PromptConfirm" then return end
-	if context == "Tutorial" and currentState ~= "Running" then return end
-	exitTutorial("skipped", context == "Tutorial", true)
+	if context == "Tutorial" and (currentState ~= "Running" or tokenAtConfirm ~= stepToken) then return end
+	if context == "Tutorial" then
+		goToStep(if tutorialData then #tutorialData.Coach.Steps + 1 else coachIndex + 1, tokenAtConfirm, "skipped")
+	else
+		exitTutorial("skipped", false, true)
+	end
 end
 
-local function onSkipTutorial()
-	if not active or exiting or currentState ~= "Running" then return end
+local function onSkipTutorial(expectedToken: number?)
+	tutorialTimeline(string.format("SKIP clicked step=%s token=%d", tostring(currentStepId), stepToken))
+	if expectedToken ~= nil and expectedToken ~= stepToken then return end
+	if transitionRunning or not active or exiting or currentState ~= "Running" then return end
 	if confirmBodyLabel then confirmBodyLabel.Text = Config.Tutorial.Text.ConfirmBody end
 	showConfirm("Tutorial")
 end
@@ -1152,7 +1347,7 @@ local function finishReadyStart(token: number)
 	local function welcome()
 		if token ~= flowToken or not active or exiting then return end
 		currentState = "Running"
-		setStepIndex(1)
+		goToStep(1, stepToken)
 	end
 	animateFade(fadeBaseTransparency, token, function()
 		if fadeFrame then
@@ -1276,7 +1471,6 @@ beginGrow = function(token: number)
 	local function finishGrowth()
 		if completed or token ~= flowToken or not active or exiting then return end
 		completed = true
-		setStepIndex((getStepIndex("Grow") or coachIndex) )
 	end
 	for _, participant in ipairs(localParticipants) do
 		local pillar = pillars:FindFirstChild("Pillar_" .. tostring(participant.PillarIndex))
@@ -1299,32 +1493,15 @@ beginGrow = function(token: number)
 	else schedule(Config.Pillars.GrowTime + 0.15, token, finishGrowth) end
 end
 
-onNextActivated = function()
-	if not active or exiting or not currentStep or (currentStep.advance ~= "next" and not forceNextAfterTargetTimeout) then return end
-	if forceNextAfterTargetTimeout then forceNextAfterTargetTimeout = false end
-	if currentStep.id == "Welcome" then
-		if not uiController or type(uiController.Emit) ~= "function" then return end
-		local introEndsAt = Workspace:GetServerTimeNow() + Config.Tutorial.IntroSeconds
-		local pickEndsAt = introEndsAt + Config.Tutorial.NoTimeout
-		uiController.Emit("RoundStart", {
-			round = 1,
-			totalRounds = 1,
-			isPractice = false,
-			green = table.clone(tutorialData.Green),
-			red = table.clone(tutorialData.Red),
-			grid = table.clone(tutorialData.Grid),
-			introEndsAt = introEndsAt,
-			pickEndsAt = pickEndsAt,
-		})
-		setStepIndex(2)
-	elseif currentStep.id == "Points" then
-		beginGrow(flowToken)
-	elseif currentStep.id == "Finish" then
-		exitTutorial("finished", true, true)
-	else
-		local nextIndex = resolveStepIndexAfterNext(currentStep)
-		if nextIndex then setStepIndex(nextIndex) end
-	end
+onNextActivated = function(expectedToken: number?)
+	tutorialTimeline(string.format("NEXT clicked step=%s token=%d", tostring(currentStepId), stepToken))
+	if transitionRunning or not active or exiting or not currentStep then return end
+	local clickToken = expectedToken or stepToken
+	if clickToken ~= stepToken then return end
+	local step = currentStep
+	if step.advance ~= "next" and not forceNextAfterTargetTimeout and not stepFailureNext then return end
+	local nextIndex = resolveStepIndexAfterNext(step)
+	if nextIndex then goToStep(nextIndex, clickToken) end
 end
 
 onTutorialSend = function(name: string, payload: any)
@@ -1413,7 +1590,7 @@ local function initializeReferences(screenGui: ScreenGui): boolean
 		warnOnce("gui:zindex", "GuessTheRuleGui.ZIndexBehavior should be Sibling for tutorial overlay ordering")
 	end
 	setRootZ(promptFrame, Config.Tutorial.ZIndex.Prompt)
-	setRootZ(coachFrame, Config.Tutorial.ZIndex.Coach)
+	enforceCoachLayer()
 	setRootZ(confirmFrame, Config.Tutorial.ZIndex.Confirm)
 	setRootZ(fadeFrame, Config.Tutorial.ZIndex.Fade)
 	TutorialSpotlight.Init(gui)
@@ -1434,8 +1611,14 @@ local function initializeReferences(screenGui: ScreenGui): boolean
 	table.insert(connections, cancelButton.Activated:Connect(onCancelPrompt))
 	table.insert(connections, yesButton.Activated:Connect(onConfirmYes))
 	table.insert(connections, noButton.Activated:Connect(onConfirmNo))
-	table.insert(connections, nextButton.Activated:Connect(onNextActivated))
-	table.insert(connections, skipButton.Activated:Connect(onSkipTutorial))
+	table.insert(connections, nextButton.Activated:Connect(function()
+		local clickedToken = stepToken
+		onNextActivated(clickedToken)
+	end))
+	table.insert(connections, skipButton.Activated:Connect(function()
+		local clickedToken = stepToken
+		onSkipTutorial(clickedToken)
+	end))
 	if coachFrame then
 		coachViewportConnection = nil
 	end

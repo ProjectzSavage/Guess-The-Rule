@@ -78,10 +78,14 @@ local focusTweens: {Tween} = {}
 local focusThreads: {thread} = {}
 local focusControlDesign: {[GuiObject]: any} = {}
 local focusHintTargetPosition: UDim2? = nil
+local layoutFocusStack: ((GuiObject) -> any)? = nil
+local verifyFocusControlsAfterAnimation: (() -> ())? = nil
+local focusCloneDestroyConnection: RBXScriptConnection? = nil
 local focusHintFitVisible = true
 local returnButtonTargetPosition: UDim2? = nil
 local focusScrollSnapshot: any = nil
 local warnedGuiObjects: {[string]: boolean} = {}
+local warnedFocusAncestors: {[string]: boolean} = {}
 local namedGuiCache: {[Instance]: {[string]: Instance}} = {}
 local focusCard: ((any, {[string]: any}) -> ())? = nil
 local returnFocusedCard: (() -> ())? = nil
@@ -545,34 +549,62 @@ local function hideFocusLayer()
 			setInteractable(descendant, false)
 		end
 	end
-	focusLayer.Visible = false
 	focusLayer.Active = false
 	setInteractable(focusLayer, false)
+	focusLayer.Visible = false
 end
 
 local function debugFocusControls()
 	if Config.Debug.CardFocus ~= true then return end
-	for _, control in ipairs({ focusHint, returnButton }) do
+	for _, control in ipairs({ returnButton, focusHint }) do
 		if control then
-			local ancestors = {}
-			local parent = control.Parent
-			while parent do table.insert(ancestors, parent:GetFullName()); parent = parent.Parent end
-			local transparencies = {}
-			local function addTransparency(object: Instance, property: string)
-				local ok, value = pcall(function() return (object :: any)[property] end)
-				if ok then table.insert(transparencies, property .. "=" .. tostring(value)) end
+			local ancestorStates = {}
+			local ancestor: Instance? = control
+			while ancestor do
+				if ancestor:IsA("GuiObject") then
+					table.insert(ancestorStates, string.format("%s Visible=%s", ancestor:GetFullName(), tostring(ancestor.Visible)))
+				elseif ancestor:IsA("ScreenGui") then
+					table.insert(ancestorStates, string.format("%s Enabled=%s", ancestor:GetFullName(), tostring(ancestor.Enabled)))
+				else
+					table.insert(ancestorStates, ancestor:GetFullName())
+				end
+				ancestor = ancestor.Parent
 			end
-			addTransparency(control, "BackgroundTransparency")
-			if control:IsA("TextLabel") or control:IsA("TextButton") then addTransparency(control, "TextTransparency") end
-			if control:IsA("ImageLabel") or control:IsA("ImageButton") then addTransparency(control, "ImageTransparency") end
-			debugCardFocus(string.format("control %s visible=%s absPos=%s absSize=%s ZIndex=%d transparency={%s} ancestors={%s}", control:GetFullName(), tostring(control.Visible), tostring(control.AbsolutePosition), tostring(control.AbsoluteSize), control.ZIndex, table.concat(transparencies, ","), table.concat(ancestors, " <- ")))
+			local textObject = if control:IsA("TextLabel") or control:IsA("TextButton") or control:IsA("TextBox") then control else findTextTarget(control)
+			local bg = "n/a"
+			local text = "n/a"
+			local bgOk, bgValue = pcall(function() return control.BackgroundTransparency end)
+			if bgOk then bg = tostring(bgValue) end
+			if textObject then
+				local textOk, textValue = pcall(function() return (textObject :: any).TextTransparency end)
+				if textOk then text = tostring(textValue) end
+			end
+			debugCardFocus(string.format("focus control fullName=%s Visible=%s AbsolutePosition=%s AbsoluteSize=%s ZIndex=%d BackgroundTransparency=%s TextTransparency=%s ancestors={%s}", control:GetFullName(), tostring(control.Visible), tostring(control.AbsolutePosition), tostring(control.AbsoluteSize), control.ZIndex, bg, text, table.concat(ancestorStates, " <- ")))
 		end
+	end
+end
+
+local function ensureFocusAncestorsVisible(control: GuiObject?)
+	if not control then return end
+	local ancestor: Instance? = control
+	while ancestor do
+		if ancestor:IsA("GuiObject") and not ancestor.Visible then
+			ancestor.Visible = true
+			local name = ancestor:GetFullName()
+			if not warnedFocusAncestors[name] then
+				warnedFocusAncestors[name] = true
+				warn(string.format("%s: [CardFocus] restored hidden focus ancestor Visible=true: %s", Config.Game.DisplayName, name))
+			end
+		end
+		if ancestor == gui then break end
+		ancestor = ancestor.Parent
 	end
 end
 
 local function setFocusControlsVisible(visible: boolean, animate: boolean?)
 	local token = focusToken
 	if visible then
+		if focusLayer then focusLayer.Visible = true end
 		if not focusHintTargetPosition or not returnButtonTargetPosition then
 			snapControl(focusHint, focusHintFitVisible, nil)
 			snapControl(returnButton, true, nil)
@@ -582,9 +614,8 @@ local function setFocusControlsVisible(visible: boolean, animate: boolean?)
 		local hintStart = controlStartPosition(focusHintTargetPosition)
 		local buttonStart = controlStartPosition(returnButtonTargetPosition)
 		if animate == true then
-			snapControl(focusHint, false, hintStart)
-			if not focusHintFitVisible and focusHint then focusHint.Visible = false end
-			snapControl(returnButton, false, buttonStart)
+			snapControl(focusHint, true, hintStart)
+			snapControl(returnButton, true, buttonStart)
 		else
 			snapControl(focusHint, focusHintFitVisible, focusHintTargetPosition)
 			snapControl(returnButton, true, returnButtonTargetPosition)
@@ -596,7 +627,7 @@ local function setFocusControlsVisible(visible: boolean, animate: boolean?)
 		if animate == true then
 			scheduleFocus(Config.UI.Focus.PopDelay, token, function()
 			if focusState ~= "Focused" and focusState ~= "Locked" then return end
-			if focusHint then focusHint.Visible = focusHintFitVisible end
+			if focusHint then focusHint.Visible = true end
 			if returnButton then returnButton.Visible = true end
 			if focusHintFitVisible then animateControl(focusHint, false, 0.22, token, focusHintTargetPosition, nil) end
 			animateControl(returnButton, false, 0.22, token, returnButtonTargetPosition, function()
@@ -604,7 +635,7 @@ local function setFocusControlsVisible(visible: boolean, animate: boolean?)
 						returnButton.Active = true
 						setInteractable(returnButton, true)
 						setFocusLayerInput(true)
-						debugFocusControls()
+						if verifyFocusControlsAfterAnimation then verifyFocusControlsAfterAnimation() else debugFocusControls() end
 					end
 				end)
 				if lockInButton then setButtonEnabled(lockInButton, true) end
@@ -614,9 +645,11 @@ local function setFocusControlsVisible(visible: boolean, animate: boolean?)
 				returnButton.Active = focusState == "Focused"
 				setInteractable(returnButton, focusState == "Focused")
 			end
-			if focusHint and not focusHintFitVisible then focusHint.Visible = false end
+			if focusHint then focusHint.Visible = true end
 			setFocusLayerInput(focusState == "Focused")
-			if focusState == "Focused" then debugFocusControls() end
+			if focusState == "Focused" then
+				if verifyFocusControlsAfterAnimation then verifyFocusControlsAfterAnimation() else debugFocusControls() end
+			end
 		end
 	else
 		if animate == true then
@@ -780,6 +813,9 @@ local function transitionFocusState(nextState: string, cardId: string?)
 	focusedCardId = if nextState == "Focused" then cardId else nil
 	debugCardFocus(string.format("%s->%s card=%s", previous, nextState, cardId or selectedCardId or "none"))
 	if nextState ~= "Browsing" then clearGridPointerStates() end
+	if focusClone and focusLayer and (nextState == "Focused" or nextState == "Browsing" or nextState == "Locking" or nextState == "Returning") then
+		focusLayer.Visible = true
+	end
 	local publicState = if nextState == "Returning" then "Browsing" else nextState
 	if publicState == "Focused" or publicState == "Browsing" or publicState == "Locking" or publicState == "Locked" then
 		for _, listener in ipairs(table.clone(focusChangedListeners)) do
@@ -826,6 +862,7 @@ end
 
 local function deterministicFocusRestore(clearSelection: boolean)
 	cancelFocusAnimations()
+	if focusCloneDestroyConnection then focusCloneDestroyConnection:Disconnect(); focusCloneDestroyConnection = nil end
 	if focusClone then
 		local cloneObject = focusClone
 		local cloneGui = cardGui(cloneObject)
@@ -855,6 +892,7 @@ failFocusToSelection = function()
 	focusToken += 1
 	focusFallbackForRound = true
 	focusModeAvailable = false
+	transitionFocusState(if locked then "Locked" else "Browsing", nil)
 	deterministicFocusRestore(false)
 	focusedView = nil
 	selectedCardId = selected
@@ -862,15 +900,14 @@ failFocusToSelection = function()
 		for _, view in ipairs(gridViews) do view:SetSelected(view.CardId == selected) end
 	end
 	if lockButtonOriginalText then setLockButtonText(lockButtonOriginalText) end
-	transitionFocusState(if locked then "Locked" elseif lockPending then "Locking" else "Browsing", nil)
 	setButtonEnabled(lockInButton, gridActive and selectedCardId ~= nil and not locked and not lockPending)
 end
 
 clearFocus = function()
 	focusToken += 1
+	transitionFocusState("Browsing", nil)
 	deterministicFocusRestore(true)
 	if lockButtonOriginalText then setLockButtonText(lockButtonOriginalText) end
-	transitionFocusState("Browsing", nil)
 	lockPending = false
 	clearGridPointerStates()
 end
@@ -1084,11 +1121,12 @@ local function RebuildGrid()
 	debugCardFocus("RebuildGrid invoked from Return integrity failure")
 	destroyGridViewsOnly()
 	if gridContainer then gridContainer.Visible = true end
+	setFocusControlsVisible(false, false)
+	transitionFocusState("Browsing")
 	hideFocusLayer()
 	selectedCardId = nil
 	focusedCardId = nil
 	focusedView = nil
-	transitionFocusState("Browsing")
 	populateGrid(cachedGridPayload)
 	for _, view in ipairs(gridViews) do view:RestoreGridState() end
 	setButtonEnabled(lockInButton, false)
@@ -1135,7 +1173,7 @@ local function legacySelectCard(view: any, dto: {[string]: any})
 	end
 end
 
-local function layoutFocusStack(original: GuiObject): any
+layoutFocusStack = function(original: GuiObject): any
 	if not focusLayer or not gridPanel then return nil end
 	focusHintFitVisible = true
 	focusStage = if Config.UI.Focus.UseFocusSlot == true and focusSlot and focusSlot.Parent then focusSlot else gridContainer or gridPanel
@@ -1154,8 +1192,17 @@ local function layoutFocusStack(original: GuiObject): any
 	local stagePadding = math.max(0, tonumber(Config.UI.Focus.Padding) or 0) * math.min(stageRect.size.X, stageRect.size.Y)
 	stageRect.pos += Vector2.new(stagePadding, stagePadding)
 	stageRect.size -= Vector2.new(stagePadding * 2, stagePadding * 2)
-	local hintHeight = math.max(focusHint and focusHint.AbsoluteSize.Y or 0, 28)
-	local buttonHeight = math.max(returnButton and returnButton.AbsoluteSize.Y or 0, 40)
+	local function dimensionFromDesign(control: GuiObject?, axis: "X" | "Y"): number
+		if not control then return 0 end
+		local absolute = if axis == "X" then control.AbsoluteSize.X else control.AbsoluteSize.Y
+		if absolute > 0 then return absolute end
+		local design = if axis == "X" then control.Size.X else control.Size.Y
+		return math.max(0, design.Scale * (if axis == "X" then stageRect.size.X else stageRect.size.Y) + design.Offset)
+	end
+	local hintWidth = math.clamp(math.max(dimensionFromDesign(focusHint, "X"), 160), 1, math.max(1, stageRect.size.X))
+	local buttonWidth = math.clamp(math.max(dimensionFromDesign(returnButton, "X"), 120), 1, math.max(1, stageRect.size.X))
+	local hintHeight = math.max(dimensionFromDesign(focusHint, "Y"), 28)
+	local buttonHeight = math.max(dimensionFromDesign(returnButton, "Y"), 40)
 	local gap = math.max(0, tonumber(Config.UI.Focus.Gap) or 12)
 	local maxWidth = math.max(1, stageRect.size.X * 0.78)
 	local controlsHeight = hintHeight + buttonHeight + gap * 2
@@ -1182,7 +1229,6 @@ local function layoutFocusStack(original: GuiObject): any
 		cardWidth = math.min(maxWidth, math.max(minSize, cardHeight * aspect))
 	end
 	if requiredStackHeight() > available then gap = math.min(gap, 6) end
-	if requiredStackHeight() > available and Config.UI.Focus.HideHintWhenTight == true then hintHeight = 0 end
 	if requiredStackHeight() > available then buttonHeight = math.max(1, buttonHeight * 0.8) end
 	if requiredStackHeight() > available then
 		cardHeight = math.max(1, available - hintHeight - buttonHeight - gap * (if hintHeight > 0 then 2 else 1))
@@ -1192,9 +1238,9 @@ local function layoutFocusStack(original: GuiObject): any
 	local groupTop = math.clamp(stageRect.pos.Y + (stageRect.size.Y - totalHeight) * 0.5, stageRect.pos.Y, math.max(stageRect.pos.Y, stageRect.pos.Y + stageRect.size.Y - totalHeight))
 	local centerX = stageRect.pos.X + stageRect.size.X * 0.5
 	local cardRect = { pos = Vector2.new(centerX - cardWidth * 0.5, groupTop), size = Vector2.new(cardWidth, cardHeight) }
-	local hintRect = { pos = Vector2.new(centerX - math.max(focusHint and focusHint.AbsoluteSize.X or 0, 1) * 0.5, groupTop + cardHeight + gap), size = Vector2.new(focusHint and focusHint.AbsoluteSize.X or 0, hintHeight) }
-	local buttonY = if hintHeight > 0 then hintRect.pos.Y + hintHeight + gap else groupTop + cardHeight + gap
-	local buttonRect = { pos = Vector2.new(centerX - math.max(returnButton and returnButton.AbsoluteSize.X or 0, 1) * 0.5, buttonY), size = Vector2.new(returnButton and returnButton.AbsoluteSize.X or 0, buttonHeight) }
+	local hintRect = { pos = Vector2.new(centerX - hintWidth * 0.5, groupTop + cardHeight + gap), size = Vector2.new(hintWidth, hintHeight) }
+	local buttonY = hintRect.pos.Y + hintHeight + gap
+	local buttonRect = { pos = Vector2.new(centerX - buttonWidth * 0.5, buttonY), size = Vector2.new(buttonWidth, buttonHeight) }
 	local cardTarget = ToLayer(cardRect)
 	local hintTarget = ToLayer(hintRect)
 	local buttonTarget = ToLayer(buttonRect)
@@ -1210,12 +1256,45 @@ local function layoutFocusStack(original: GuiObject): any
 			if descendant:IsA("GuiObject") then descendant.ZIndex = 9998 end
 		end
 	end
-	if focusHint then focusHintFitVisible = hintHeight > 0; focusHint.Size = UDim2.fromOffset(hintRect.size.X, hintRect.size.Y); focusHint.Visible = focusHintFitVisible end
+	if focusHint then focusHintFitVisible = true; focusHint.Size = UDim2.fromOffset(hintRect.size.X, hintRect.size.Y) end
 	if returnButton then returnButton.Size = UDim2.fromOffset(buttonRect.size.X, buttonRect.size.Y) end
 	local stackBottom = buttonRect.pos.Y + buttonRect.size.Y
 	local overflow = math.max(0, stageRect.pos.Y - groupTop) + math.max(0, stackBottom - (stageRect.pos.Y + stageRect.size.Y))
 	debugCardFocus(string.format("focus fit stage=%s stackTop=%.1f stackBottom=%.1f overflow=%.1f card=%.1fx%.1f gap=%.1f hint=%.1f return=%.1f", tostring(stage:GetFullName()), groupTop, stackBottom, overflow, cardWidth, cardHeight, gap, hintHeight, buttonHeight))
 	return stageRect, cardTarget, hintTarget, buttonTarget
+end
+
+verifyFocusControlsAfterAnimation = function()
+	if not focusLayer then return end
+	focusLayer.Visible = true
+	ensureFocusAncestorsVisible(returnButton)
+	ensureFocusAncestorsVisible(focusHint)
+	if returnButton then returnButton.Visible = true end
+	if focusHint then focusHint.Visible = true end
+	local needsLayout = false
+	for _, control in ipairs({ returnButton, focusHint }) do
+		if control and (control.AbsoluteSize.X <= 0 or control.AbsoluteSize.Y <= 0) then needsLayout = true end
+	end
+	if needsLayout then
+		local original = cardGui(focusedView)
+		if original and layoutFocusStack then
+			local ok, failure = pcall(layoutFocusStack, original)
+			if not ok then debugCardFocus("focus control one-time layout recompute failed: " .. tostring(failure)) end
+		end
+		if returnButton and returnButtonTargetPosition then
+			returnButton.Position = returnButtonTargetPosition
+			returnButton.Visible = true
+		end
+		if focusHint and focusHintTargetPosition then
+			focusHint.Position = focusHintTargetPosition
+			focusHint.Visible = true
+		end
+	end
+	if returnButton then
+		returnButton.Active = focusState == "Focused"
+		setInteractable(returnButton, focusState == "Focused")
+	end
+	task.defer(debugFocusControls)
 end
 
 local function setCloneTarget(clone: GuiObject, target: {center: Vector2, size: Vector2})
@@ -1274,7 +1353,6 @@ focusCard = function(view: any, dto: {[string]: any})
 	saveGridPresentation()
 	focusToken += 1
 	local token = focusToken
-	transitionFocusState("Focused", view.CardId)
 	focusBusy = true
 	focusArrivalComplete = false
 	pendingAutoLock = false
@@ -1302,6 +1380,13 @@ focusCard = function(view: any, dto: {[string]: any})
 		return
 	end
 	cloneGui.Name = "FocusedCardClone"
+	if focusCloneDestroyConnection then focusCloneDestroyConnection:Disconnect() end
+	focusCloneDestroyConnection = cloneGui.Destroying:Connect(function()
+		if focusClone ~= clone then return end
+		task.defer(function()
+			if focusClone == clone and failFocusToSelection then failFocusToSelection() end
+		end)
+	end)
 	for _, descendant in ipairs(cloneGui:GetDescendants()) do
 		if descendant:IsA("UIScale") or descendant.Name == "HitArea" or descendant:IsA("GuiButton") or descendant:IsA("TextBox") then
 			debugCardFocus("invalid focus clone descendant removed: " .. descendant.Name)
@@ -1321,6 +1406,9 @@ focusCard = function(view: any, dto: {[string]: any})
 	cloneGui.Size = UDim2.fromOffset(startTarget.size.X, startTarget.size.Y)
 	cloneGui.Visible = true
 	raiseFocusClone(cloneGui)
+	if focusLayer then focusLayer.Visible = true end
+	if focusHint then snapControl(focusHint, true, focusHintTargetPosition and controlStartPosition(focusHintTargetPosition) or nil) end
+	if returnButton then snapControl(returnButton, true, returnButtonTargetPosition and controlStartPosition(returnButtonTargetPosition) or nil) end
 	view:SetSelected(true)
 	if cardView and type(cardView.SetCardGhostHidden) == "function" then cardView.SetCardGhostHidden(view, true) end
 	original.Visible = true
@@ -1340,8 +1428,9 @@ focusCard = function(view: any, dto: {[string]: any})
 	createFocusTween(focusDim, { BackgroundTransparency = math.clamp(tonumber(Config.UI.Focus.Dim) or 0.35, 0, 1) }, Config.UI.Focus.Time, Enum.EasingDirection.Out, token, nil)
 	setText({ "SelectedCardName", "SelectedCardLabel" }, tostring(dto.name or ""), true)
 	setFocusHint("Choose another card or lock this one.")
-	snapControl(focusHint, false, UDim2.fromOffset(hintTarget.center.X, hintTarget.center.Y))
-	snapControl(returnButton, false, UDim2.fromOffset(buttonTarget.center.X, buttonTarget.center.Y))
+	snapControl(focusHint, true, UDim2.fromOffset(hintTarget.center.X, hintTarget.center.Y))
+	snapControl(returnButton, true, UDim2.fromOffset(buttonTarget.center.X, buttonTarget.center.Y))
+	transitionFocusState("Focused", view.CardId)
 	for index, gridView in ipairs(gridViews) do
 		if gridView ~= view and type(gridView.SetScaleFactor) == "function" then
 			local stagger = math.min((index - 1) * Config.UI.Focus.GridStep, Config.UI.Stagger.Max)
@@ -1401,6 +1490,7 @@ returnFocusedCard = function()
 		if finished or token ~= focusToken then return end
 		finished = true
 		cancelFocusAnimations()
+		if focusCloneDestroyConnection then focusCloneDestroyConnection:Disconnect(); focusCloneDestroyConnection = nil end
 		if cloneGui.Parent then
 			if UIAnimator.Cancel then attemptFocusCleanup("return tween cancel", function() UIAnimator.Cancel(cloneGui) end) end
 			if UIAnimator.Clear then attemptFocusCleanup("return clone animator", function() UIAnimator.Clear(cloneGui) end) end
@@ -1419,6 +1509,7 @@ returnFocusedCard = function()
 		end
 		attemptFocusCleanup("return control geometry", restoreFocusGeometry)
 		attemptFocusCleanup("return control visibility", function() setFocusControlsVisible(false, false) end)
+		transitionFocusState("Browsing")
 		attemptFocusCleanup("return focus layer", hideFocusLayer)
 		focusedView = nil
 		selectedCardId = nil
@@ -1429,7 +1520,6 @@ returnFocusedCard = function()
 		if lockButtonOriginalText then attemptFocusCleanup("return lock label", function() setLockButtonText(lockButtonOriginalText :: string) end) end
 		focusBusy = false
 		pendingAutoLock = false
-		transitionFocusState("Browsing")
 		focusToken += 1
 		local integrityOk, reason = false, "integrity check failed"
 		local checkOk, checkResult, checkReason = pcall(checkGridIntegrity)
@@ -1649,7 +1739,10 @@ local function bindFocusControls()
 	table.clear(focusControlDesign)
 	captureFocusControl(focusHint)
 	captureFocusControl(returnButton)
-	if focusLayer and focusLayer.Parent then hideFocusLayer() end
+	if focusLayer and focusLayer.Parent then
+		transitionFocusState("Browsing")
+		hideFocusLayer()
+	end
 	if returnButton and returnButton.Parent then
 		returnButton.Visible = false
 		returnButton.Active = false

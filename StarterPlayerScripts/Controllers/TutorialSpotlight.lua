@@ -25,6 +25,7 @@ local token = 0
 local pointerClock = 0
 local pointerBase = Vector2.zero
 local markerTarget: any = nil
+local coachRectProvider: (() -> any)? = nil
 local timeoutCallback: (() -> ())? = nil
 local timeoutWarned = false
 local debugResolved = false
@@ -253,16 +254,39 @@ local function resolveTargets(): ({X: number, Y: number, W: number, H: number}?,
 	return { X = left, Y = top, W = right - left, H = bottom - top }, details
 end
 
+local function overlaps(a: {X: number, Y: number, W: number, H: number}, b: {X: number, Y: number, W: number, H: number}): boolean
+	return a.X < b.X + b.W and a.X + a.W > b.X and a.Y < b.Y + b.H and a.Y + a.H > b.Y
+end
+
+local function getCoachRect(): {X: number, Y: number, W: number, H: number}?
+	if not root or not coachRectProvider then return nil end
+	local ok, rect = pcall(coachRectProvider)
+	if not ok or type(rect) ~= "table" then return nil end
+	if type(rect.X) ~= "number" or type(rect.Y) ~= "number" or type(rect.W) ~= "number" or type(rect.H) ~= "number" then return nil end
+	local origin = root.AbsolutePosition
+	return { X = rect.X - origin.X, Y = rect.Y - origin.Y, W = rect.W, H = rect.H }
+end
+
+local function frameRect(frame: GuiObject): {X: number, Y: number, W: number, H: number}
+	local position = frame.AbsolutePosition - (root and root.AbsolutePosition or Vector2.zero)
+	return { X = position.X, Y = position.Y, W = frame.AbsoluteSize.X, H = frame.AbsoluteSize.Y }
+end
+
 local function setBlocking(block: boolean, interactive: boolean)
+	local coachRect = getCoachRect()
 	for _, frame in ipairs(dimFrames) do
-		frame.Active = showing and block
-		setInteractable(frame, showing and block)
+		local shouldBlock = showing and block
+		if shouldBlock and coachRect and overlaps(frameRect(frame), coachRect) then shouldBlock = false end
+		frame.Active = shouldBlock
+		setInteractable(frame, shouldBlock)
 	end
 	if holeSink then
 		local hasHole = currentHole ~= nil
+		local shouldBlock = showing and block and hasHole and not interactive
+		if shouldBlock and coachRect and overlaps(frameRect(holeSink), coachRect) then shouldBlock = false end
 		holeSink.Visible = showing and block and hasHole and not interactive
-		holeSink.Active = showing and block and hasHole and not interactive
-		setInteractable(holeSink, showing and block and hasHole and not interactive)
+		holeSink.Active = shouldBlock
+		setInteractable(holeSink, shouldBlock)
 	end
 end
 
@@ -522,6 +546,7 @@ local function showInternal(targetList: {any}, opts: {[string]: any}?)
 	if not gui or not root then error("TutorialSpotlight is not initialized") end
 	configure(opts)
 	markerTarget = if opts and type(opts.marker) == "function" then opts.marker else nil
+	coachRectProvider = if opts and type(opts.coachRect) == "function" then opts.coachRect else nil
 	timeoutCallback = if opts and type(opts.onTargetTimeout) == "function" then opts.onTargetTimeout else nil
 	stepName = if opts and type(opts.stepId) == "string" then opts.stepId else "?"
 	stepRunToken = tostring(if opts and opts.stepToken ~= nil then opts.stepToken else token)
@@ -713,6 +738,7 @@ function TutorialSpotlight.Destroy()
 	table.clear(loggedTargetStates)
 	table.clear(warnedTargetLookups)
 	markerTarget = nil
+	coachRectProvider = nil
 	timeoutCallback = nil
 end
 
