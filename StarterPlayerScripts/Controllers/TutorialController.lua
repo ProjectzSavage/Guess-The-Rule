@@ -32,6 +32,7 @@ local yesButton: GuiButton? = nil
 local noButton: GuiButton? = nil
 local progressFill: GuiObject? = nil
 local progressBaseSize: UDim2? = nil
+local progressTween: Tween? = nil
 local stepLabel: TextLabel? = nil
 local coachBodyLabel: TextLabel? = nil
 local nextButton: GuiButton? = nil
@@ -56,7 +57,6 @@ local flowToken = 0
 local stepToken = 0
 local preparationToken = 0
 local promptEndsAt: number? = nil
-local promptDuration = 0
 local coachIndex = 0
 local currentStep: {[string]: any}? = nil
 local currentStepId: string? = nil
@@ -198,6 +198,7 @@ local function cancelTweenList()
 	local pending = table.clone(activeTweens)
 	table.clear(activeTweens)
 	for _, tween in ipairs(pending) do pcall(function() tween:Cancel() end) end
+	if progressTween then pcall(function() progressTween:Cancel() end); progressTween = nil end
 	if coachMoveTween then
 		pcall(function() coachMoveTween:Cancel() end)
 		coachMoveTween = nil
@@ -242,8 +243,8 @@ local function targetChildNames(parent: Instance?): string
 end
 
 local targetPaths: {[string]: {Screen: string, Path: {string}}} = {
-	GreenPanel = { Screen = "RoundScreen", Path = { "GreenPanel" } },
-	RedPanel = { Screen = "RoundScreen", Path = { "RedPanel" } },
+	GreenPanel = { Screen = "RoundScreen", Path = { "ExamplesPanel", "GreenPanel" } },
+	RedPanel = { Screen = "RoundScreen", Path = { "ExamplesPanel", "RedPanel" } },
 	ExamplesPanel = { Screen = "RoundScreen", Path = { "ExamplesPanel" } },
 	LockInButton = { Screen = "RoundScreen", Path = { "LockInButton" } },
 	ReturnButton = { Screen = "RoundScreen", Path = { "FocusLayer", "ReturnButton" } },
@@ -449,11 +450,22 @@ local function substituteText(text: string): string
 	end)
 end
 
-local function updateProgress(remaining: number)
+local function animateProgressCountdown(duration: number)
 	if not progressFill or not progressBaseSize then return end
-	local fraction = if promptDuration > 0 then math.clamp(remaining / promptDuration, 0, 1) else 0
+	if progressTween then progressTween:Cancel(); progressTween = nil end
 	local base = progressBaseSize
-	progressFill.Size = UDim2.new(base.X.Scale * fraction, base.X.Offset * fraction, base.Y.Scale, base.Y.Offset)
+	local emptySize = UDim2.new(0, 0, base.Y.Scale, base.Y.Offset)
+	progressFill.Size = base
+	if duration <= 0 then
+		progressFill.Size = emptySize
+		return
+	end
+	local tween = TweenService:Create(progressFill, TweenInfo.new(duration, Enum.EasingStyle.Linear, Enum.EasingDirection.Out), { Size = emptySize })
+	progressTween = addTween(tween)
+	tween.Completed:Once(function()
+		if progressTween == tween then progressTween = nil end
+	end)
+	tween:Play()
 end
 
 local function updatePromptSeconds(seconds: number)
@@ -1234,6 +1246,8 @@ local function finishPromptCountdown(token: number)
 	if token ~= flowToken or not active or exiting or not promptActive then return end
 	promptActive = false
 	promptEndsAt = nil
+	if progressTween then progressTween:Cancel(); progressTween = nil end
+	if progressFill and progressBaseSize then progressFill.Size = UDim2.new(0, 0, progressBaseSize.Y.Scale, progressBaseSize.Y.Offset) end
 	currentState = "Starting"
 	cancelScheduled()
 	tutorialZeroClock = os.clock()
@@ -1559,7 +1573,6 @@ promptTick = function(endsAt: number, token: number)
 	if token ~= flowToken or not active or not promptActive or promptEndsAt ~= endsAt then return end
 	local remaining = math.max(0, endsAt - Workspace:GetServerTimeNow())
 	updatePromptSeconds(math.ceil(remaining))
-	updateProgress(remaining)
 	renderPromptTickLater(endsAt, token)
 end
 
@@ -1588,7 +1601,8 @@ local function startPrompt()
 	if subLabel then subLabel.Text = Config.Tutorial.Text.JoinSub end
 	if questionLabel then questionLabel.Text = Config.Tutorial.Text.ConfirmQuestion end
 	if confirmBodyLabel then confirmBodyLabel.Text = Config.Tutorial.Text.ConfirmBody end
-	if progressFill and progressBaseSize then progressFill.Size = UDim2.new(0, 0, progressBaseSize.Y.Scale, progressBaseSize.Y.Offset) end
+	if progressTween then progressTween:Cancel(); progressTween = nil end
+	if progressFill and progressBaseSize then progressFill.Size = progressBaseSize end
 	setButtonEnabled(cancelButton, true)
 	if skipButton and tutorialData then setCountdownButtonText(skipButton, tutorialData.Coach.Skip) end
 	TutorialSpotlight.Hide(true)
@@ -1600,8 +1614,8 @@ local function startPrompt()
 	if bindStepEventListener then bindStepEventListener(stepToken) end
 	local duration = math.max(0, Config.Tutorial.JoinCountdown)
 	local endsAt = Workspace:GetServerTimeNow() + duration
-	promptDuration = duration
 	promptEndsAt = endsAt
+	animateProgressCountdown(duration)
 	beginPreparation()
 	promptTick(endsAt, token)
 	schedule(duration, token, function() finishPromptCountdown(token) end)

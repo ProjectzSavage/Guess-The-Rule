@@ -2,7 +2,7 @@ FIX 13 — COMPLETE SOURCE DELIVERABLE
 
 DIAGNOSIS
 
-F1 — PARTIALLY CONFIRMED (hierarchy assumptions), not confirmed as the cause of a screenshot. GUI_HIERARCHY.md:22–25 and :42 place MatchHUD > RoundScreen and MatchHUD > RulePanel; :50 says RevealScreen is inside MatchHUD is recommended, so that document does not prove RevealScreen is always top-level. TutorialController.lua:273–279 resolves a direct screen first and falls back to MatchHUD. Audit output is emitted at TutorialController.lua:358–368. RoundUI.GetTarget also now accommodates both screen placements at RoundUI.lua:2233–2247 and :2255 onward.
+F1 — CONFIRMED path-map mismatch, with successful fallback resolution. The provided audit shows GreenPanel and RedPanel actually at RoundScreen.ExamplesPanel.GreenPanel/RedPanel, while the expected paths omitted ExamplesPanel; the unique-name fallback still found them. Paths now match the observed hierarchy in TutorialController.lua:245–246 and RoundUI.lua:2234–2235; GUI_HIERARCHY.md now reflects it. RevealScreen resolution still supports both direct and MatchHUD nesting (TutorialController.lua:273–279).
 
 F2 — PARTIALLY CONFIRMED (static target-resolution robustness), not confirmed as a specific runtime failure. TutorialController.lua:297–333 uses exact configured paths, live RoundUI accessors, and a unique-name fallback; guide-card/option paths use IDs at :335–355. The audit prints actual resolved names, visibility, positions, and sizes at :358–368. These are source-level checks; they do not prove why a prior screenshot lookup failed.
 
@@ -12,7 +12,7 @@ F4 — CONFIRMED as a spotlight risk and corrected: unresolved targets now rende
 
 F5 — PARTIALLY CONFIRMED: current source now implements the requested Review-to-Pick route, but cannot establish that any earlier screenshot showed it failing. Review routes Return's Returning or Browsing focus-state notification back to Pick (TutorialController.lua:1425–1430); RoundUI publishes Returning to listeners at RoundUI.lua:827–833. Review copy and spotlight are in TutorialData.lua:131–135.
 
-F6 — PARTIALLY CONFIRMED. The source had a Return activation-state defect: Return was made inactive during a visible focus-controls transition. It is now enabled only when the focus state is Focused and the button is visible (RoundUI.lua:629–634). Return hit-test/interception and activation reasons are logged at :1813–1832 and :1834–1854; a stuck Returning state has a delayed recovery at :835–850. No repository evidence proves that an overlay intercepted any particular earlier click; use those logs to establish that at runtime.
+F6 — CONFIRMED by the supplied runtime log: both Return clicks were intercepted by TutorialSpotlight.Ring at the button hit location, before its Activated handler. The ring and pointer adornments are disabled in Config.lua (Spotlight Ring=false, Pointer=false), leaving the dim cutout without overlays atop the target. Return diagnostics remain at RoundUI.lua:1813–1854, with stuck-Returning recovery at :835–850.
 
 UNCHANGED: CardView.lua and UIAnimator.lua. Roblox Studio/runtime behavior remains unverified.
 
@@ -268,12 +268,12 @@ Config.Tutorial = {
 		Instant = false,
 		UnblockAfter = 25,
 		WaitTarget = 2,
-		Ring = true,
+		Ring = false,
 		RingColor = Color3.fromRGB(255, 214, 64),
 		RingThickness = 3,
 		RingCorner = 10,
 		RingPulse = 0.8,
-		Pointer = true,
+		Pointer = false,
 		PointerText = "▼",
 	},
 	Coach = {
@@ -2899,8 +2899,8 @@ function RoundUI.SetTutorialTargetIds(cardId: string, optionId: string)
 end
 
 local tutorialTargetPaths: {[string]: {string}} = {
-	GreenPanel = {"MatchHUD", "RoundScreen", "GreenPanel"},
-	RedPanel = {"MatchHUD", "RoundScreen", "RedPanel"},
+	GreenPanel = {"MatchHUD", "RoundScreen", "ExamplesPanel", "GreenPanel"},
+	RedPanel = {"MatchHUD", "RoundScreen", "ExamplesPanel", "RedPanel"},
 	ExamplesPanel = {"MatchHUD", "RoundScreen", "ExamplesPanel"},
 	LockInButton = {"MatchHUD", "RoundScreen", "LockInButton"},
 	ReturnButton = {"MatchHUD", "RoundScreen", "FocusLayer", "ReturnButton"},
@@ -3091,6 +3091,7 @@ local yesButton: GuiButton? = nil
 local noButton: GuiButton? = nil
 local progressFill: GuiObject? = nil
 local progressBaseSize: UDim2? = nil
+local progressTween: Tween? = nil
 local stepLabel: TextLabel? = nil
 local coachBodyLabel: TextLabel? = nil
 local nextButton: GuiButton? = nil
@@ -3115,7 +3116,6 @@ local flowToken = 0
 local stepToken = 0
 local preparationToken = 0
 local promptEndsAt: number? = nil
-local promptDuration = 0
 local coachIndex = 0
 local currentStep: {[string]: any}? = nil
 local currentStepId: string? = nil
@@ -3257,6 +3257,7 @@ local function cancelTweenList()
 	local pending = table.clone(activeTweens)
 	table.clear(activeTweens)
 	for _, tween in ipairs(pending) do pcall(function() tween:Cancel() end) end
+	if progressTween then pcall(function() progressTween:Cancel() end); progressTween = nil end
 	if coachMoveTween then
 		pcall(function() coachMoveTween:Cancel() end)
 		coachMoveTween = nil
@@ -3301,8 +3302,8 @@ local function targetChildNames(parent: Instance?): string
 end
 
 local targetPaths: {[string]: {Screen: string, Path: {string}}} = {
-	GreenPanel = { Screen = "RoundScreen", Path = { "GreenPanel" } },
-	RedPanel = { Screen = "RoundScreen", Path = { "RedPanel" } },
+	GreenPanel = { Screen = "RoundScreen", Path = { "ExamplesPanel", "GreenPanel" } },
+	RedPanel = { Screen = "RoundScreen", Path = { "ExamplesPanel", "RedPanel" } },
 	ExamplesPanel = { Screen = "RoundScreen", Path = { "ExamplesPanel" } },
 	LockInButton = { Screen = "RoundScreen", Path = { "LockInButton" } },
 	ReturnButton = { Screen = "RoundScreen", Path = { "FocusLayer", "ReturnButton" } },
@@ -3508,11 +3509,22 @@ local function substituteText(text: string): string
 	end)
 end
 
-local function updateProgress(remaining: number)
+local function animateProgressCountdown(duration: number)
 	if not progressFill or not progressBaseSize then return end
-	local fraction = if promptDuration > 0 then math.clamp(remaining / promptDuration, 0, 1) else 0
+	if progressTween then progressTween:Cancel(); progressTween = nil end
 	local base = progressBaseSize
-	progressFill.Size = UDim2.new(base.X.Scale * fraction, base.X.Offset * fraction, base.Y.Scale, base.Y.Offset)
+	local emptySize = UDim2.new(0, 0, base.Y.Scale, base.Y.Offset)
+	progressFill.Size = base
+	if duration <= 0 then
+		progressFill.Size = emptySize
+		return
+	end
+	local tween = TweenService:Create(progressFill, TweenInfo.new(duration, Enum.EasingStyle.Linear, Enum.EasingDirection.Out), { Size = emptySize })
+	progressTween = addTween(tween)
+	tween.Completed:Once(function()
+		if progressTween == tween then progressTween = nil end
+	end)
+	tween:Play()
 end
 
 local function updatePromptSeconds(seconds: number)
@@ -4293,6 +4305,8 @@ local function finishPromptCountdown(token: number)
 	if token ~= flowToken or not active or exiting or not promptActive then return end
 	promptActive = false
 	promptEndsAt = nil
+	if progressTween then progressTween:Cancel(); progressTween = nil end
+	if progressFill and progressBaseSize then progressFill.Size = UDim2.new(0, 0, progressBaseSize.Y.Scale, progressBaseSize.Y.Offset) end
 	currentState = "Starting"
 	cancelScheduled()
 	tutorialZeroClock = os.clock()
@@ -4618,7 +4632,6 @@ promptTick = function(endsAt: number, token: number)
 	if token ~= flowToken or not active or not promptActive or promptEndsAt ~= endsAt then return end
 	local remaining = math.max(0, endsAt - Workspace:GetServerTimeNow())
 	updatePromptSeconds(math.ceil(remaining))
-	updateProgress(remaining)
 	renderPromptTickLater(endsAt, token)
 end
 
@@ -4647,7 +4660,8 @@ local function startPrompt()
 	if subLabel then subLabel.Text = Config.Tutorial.Text.JoinSub end
 	if questionLabel then questionLabel.Text = Config.Tutorial.Text.ConfirmQuestion end
 	if confirmBodyLabel then confirmBodyLabel.Text = Config.Tutorial.Text.ConfirmBody end
-	if progressFill and progressBaseSize then progressFill.Size = UDim2.new(0, 0, progressBaseSize.Y.Scale, progressBaseSize.Y.Offset) end
+	if progressTween then progressTween:Cancel(); progressTween = nil end
+	if progressFill and progressBaseSize then progressFill.Size = progressBaseSize end
 	setButtonEnabled(cancelButton, true)
 	if skipButton and tutorialData then setCountdownButtonText(skipButton, tutorialData.Coach.Skip) end
 	TutorialSpotlight.Hide(true)
@@ -4659,8 +4673,8 @@ local function startPrompt()
 	if bindStepEventListener then bindStepEventListener(stepToken) end
 	local duration = math.max(0, Config.Tutorial.JoinCountdown)
 	local endsAt = Workspace:GetServerTimeNow() + duration
-	promptDuration = duration
 	promptEndsAt = endsAt
+	animateProgressCountdown(duration)
 	beginPreparation()
 	promptTick(endsAt, token)
 	schedule(duration, token, function() finishPromptCountdown(token) end)
@@ -5859,10 +5873,10 @@ return TutorialSpotlight
 
 PER-SCRIPT SUMMARY
 
-- Config: adds Tutorial.LockRuleToGuide.
+- Config: adds Tutorial.LockRuleToGuide and disables the tutorial ring/pointer adornments to keep them out of target hit-testing.
 - ClientMain: prevents UIAnimator AutoBind from binding the dedicated ReturnButton and initializes it active.
 - RoundUI: Return focus handling, diagnostic logging and recovery; target lookup, option filtering, rule-option scrolling, and guide IDs.
-- TutorialController: screen-aware target resolution/auditing, target retry and clipping scroll, rule-option diagnostics/scroll, event-only NEXT policy, and Review Return-to-Pick route.
+- TutorialController: screen-aware target resolution/auditing, corrected Green/Red panel paths, clipping and scroll recovery, event-only NEXT policy, Review Return-to-Pick route, and a linear TweenService-driven countdown progress fill.
 - TutorialData: keeps the guide answer tied to the rule text and updates Review guidance/spotlight.
 - TutorialSpotlight: does not block when target resolution is unresolved; scrolls clipped targets and safely unblocks on render/show failures.
 
@@ -5874,9 +5888,9 @@ EXPECTED HEALTHY DEBUG LINES
 
 The coordinates and full runtime instance names vary by viewport/player, so those fields are runtime values; these are the exact line formats emitted when healthy:
 
-Guess The Rule: [Tutorial] step=Green target=GreenPanel resolved=yes reason=none fullName=<live GreenPanel full name> rect=(<x>,<y>,<w>,<h>) dim=true ring=true pointer=true
-Guess The Rule: [Tutorial] step=Review target=ReturnButton resolved=yes reason=none fullName=<live ReturnButton full name> rect=(<x>,<y>,<w>,<h>) dim=true ring=true pointer=true
+Guess The Rule: [Tutorial] step=Green target=GreenPanel resolved=yes reason=none fullName=<live GreenPanel full name> rect=(<x>,<y>,<w>,<h>) dim=true ring=false pointer=false
+Guess The Rule: [Tutorial] step=Review target=ReturnButton resolved=yes reason=none fullName=<live ReturnButton full name> rect=(<x>,<y>,<w>,<h>) dim=true ring=false pointer=false
 Guess The Rule: [Return] clicked, state=Focused, handled=true, reason=handled, topmost=<ReturnButton or descendant full name>
 Guess The Rule: [CardFocus] ReturnButton handled state=Focused result=Returning
-Guess The Rule: [Tutorial] step=Rule target=@GuideOption resolved=yes reason=none fullName=<live guide option full name> rect=(<x>,<y>,<w>,<h>) dim=true ring=true pointer=true
+Guess The Rule: [Tutorial] step=Rule target=@GuideOption resolved=yes reason=none fullName=<live guide option full name> rect=(<x>,<y>,<w>,<h>) dim=true ring=false pointer=false
 Guess The Rule: [Tutorial] Rule guide id=t_opt1 text=Has wheels RuleText=Has wheels matches=true

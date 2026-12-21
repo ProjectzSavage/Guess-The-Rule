@@ -2231,8 +2231,8 @@ function RoundUI.SetTutorialTargetIds(cardId: string, optionId: string)
 end
 
 local tutorialTargetPaths: {[string]: {string}} = {
-	GreenPanel = {"MatchHUD", "RoundScreen", "GreenPanel"},
-	RedPanel = {"MatchHUD", "RoundScreen", "RedPanel"},
+	GreenPanel = {"MatchHUD", "RoundScreen", "ExamplesPanel", "GreenPanel"},
+	RedPanel = {"MatchHUD", "RoundScreen", "ExamplesPanel", "RedPanel"},
 	ExamplesPanel = {"MatchHUD", "RoundScreen", "ExamplesPanel"},
 	LockInButton = {"MatchHUD", "RoundScreen", "LockInButton"},
 	ReturnButton = {"MatchHUD", "RoundScreen", "FocusLayer", "ReturnButton"},
