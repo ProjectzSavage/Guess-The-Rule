@@ -95,6 +95,12 @@ local focusChangedListeners: {any} = {}
 local gridScrollTween: Tween? = nil
 local tutorialStatusVisibility: {[GuiObject]: {Visible: boolean, Text: string?}} = {}
 
+local function liveInstance(inst: any): Instance?
+	if typeof(inst) ~= "Instance" then return nil end
+	local ok, parent = pcall(function() return inst.Parent end)
+	return if ok and parent ~= nil then inst else nil
+end
+
 local function findNamed(root: Instance?, names: {string}): Instance?
 	if not root then return nil end
 	local paths: {[string]: {string}} = {
@@ -1837,11 +1843,40 @@ function RoundUI.OnRoundStart(payload: {[string]: any})
 end
 
 function RoundUI.OnCardLockAck(payload: {[string]: any})
-	if type(payload) ~= "table" then return end
-	local ackCardId = if type(payload.cardId) == "string" then payload.cardId else selectedCardId
-	local liveAckCard = if ackCardId then RoundUI.GetGridCard(ackCardId) else nil
-	if not liveAckCard or not liveAckCard.Parent or not gui or not liveAckCard:IsDescendantOf(gui) then return end
-	if not lockPending then return end
+	local ackCardId = if type(payload) == "table" and type(payload.cardId) == "string" then payload.cardId else selectedCardId
+	local function readAccessor(name: string, accessor: any): any
+		if type(accessor) ~= "function" then return nil end
+		local ok, value = pcall(accessor)
+		return if ok then value else nil
+	end
+	local cardRaw = if ackCardId then readAccessor("GetGridCard", function() return RoundUI.GetGridCard(ackCardId) end) else nil
+	local card = liveInstance(cardRaw)
+	local focusLayerRaw = readAccessor("GetFocusLayer", RoundUI.GetFocusLayer)
+	local returnRaw = readAccessor("GetReturnButton", RoundUI.GetReturnButton)
+	local hintRaw = readAccessor("GetFocusHint", RoundUI.GetFocusHint)
+	local stageRaw = readAccessor("GetFocusStage", RoundUI.GetFocusStage)
+	local containerRaw = readAccessor("GetGridContainer", RoundUI.GetGridContainer)
+	local focusLayerNow = liveInstance(focusLayerRaw)
+	local returnNow = liveInstance(returnRaw)
+	local hintNow = liveInstance(hintRaw)
+	local stageNow = liveInstance(stageRaw)
+	local containerNow = liveInstance(containerRaw)
+	local attached = false
+	if card and gui then
+		local ok, result = pcall(function() return card:IsDescendantOf(gui) end)
+		attached = ok and result == true
+	end
+	local guardReason = if type(payload) ~= "table" then "payload is not a table" elseif not ackCardId then "cardId is nil" elseif not card then "grid card is nil or dead" elseif not attached then "grid card is detached" elseif not lockPending then "no lock request is pending" else nil
+	if Config.Debug.CardFocus == true then
+		local function stateName(value: any): string
+			if typeof(value) ~= "Instance" then return "nil" end
+			return if liveInstance(value) then "live" else "dead"
+		end
+		print(string.format("%s: [CardFocus] CardLockAck cardId=%s gridCard=%s focusLayer=%s returnButton=%s focusHint=%s focusStage=%s gridContainer=%s guard=%s", Config.Game.DisplayName, tostring(ackCardId), stateName(cardRaw), stateName(focusLayerRaw), stateName(returnRaw), stateName(hintRaw), stateName(stageRaw), stateName(containerRaw), guardReason or "none"))
+		if guardReason then print(string.format("%s: [CardFocus] CardLockAck guard traceback\n%s", Config.Game.DisplayName, debug.traceback())) end
+	end
+	if guardReason then return end
+	local liveAckCard = card :: GuiObject
 	if focusClone and not focusReferencesAvailable() and failFocusToSelection then failFocusToSelection() end
 	lockPending = false
 	if payload.ok == true then
@@ -1978,11 +2013,18 @@ function RoundUI.OnMatchEnded(_payload: any?)
 	pendingAutoLock = false
 end
 
-function RoundUI.GetGridPanel(): GuiObject? return gridPanel end
-function RoundUI.GetGridContainer(): GuiObject? return gridContainer end
-function RoundUI.GetReturnButton(): GuiButton? return returnButton end
-function RoundUI.GetFocusHint(): GuiObject? return focusHint end
-function RoundUI.GetFocusStage(): GuiObject? return focusStage or gridContainer or gridPanel end
+function RoundUI.GetCardTemplate(): GuiObject?
+	local activeGui = liveInstance(gui)
+	local templates = if activeGui then activeGui:FindFirstChild("Templates") else nil
+	local candidate = if templates then templates:FindFirstChild("CardTemplate") else nil
+	return if candidate and candidate:IsA("GuiObject") then candidate else nil
+end
+function RoundUI.GetGridPanel(): GuiObject? return liveInstance(gridPanel) :: GuiObject? end
+function RoundUI.GetGridContainer(): GuiObject? return liveInstance(gridContainer) :: GuiObject? end
+function RoundUI.GetFocusLayer(): GuiObject? return liveInstance(focusLayer) :: GuiObject? end
+function RoundUI.GetReturnButton(): GuiButton? return liveInstance(returnButton) :: GuiButton? end
+function RoundUI.GetFocusHint(): GuiObject? return liveInstance(focusHint) :: GuiObject? end
+function RoundUI.GetFocusStage(): GuiObject? return liveInstance(focusStage or gridContainer or gridPanel) :: GuiObject? end
 function RoundUI.SetTutorialCardFilter(filter: ((string) -> boolean)?) tutorialCardFilter = filter end
 
 function RoundUI.GetGridCard(cardId: string): GuiObject?

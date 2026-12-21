@@ -109,6 +109,7 @@ local RoundUI = controllers.RoundUI
 local RevealUI = controllers.RevealUI
 local ScoreboardUI = controllers.ScoreboardUI
 local PodiumUI = controllers.PodiumUI
+if CardView and RoundUI and type(CardView.SetRoundUI) == "function" then CardView.SetRoundUI(RoundUI) end
 if PadUI and UIController and type(PadUI.SetUIController) == "function" then PadUI.SetUIController(UIController) end
 if RoundUI and UIController and type(RoundUI.SetDependencies) == "function" then
 	RoundUI.SetDependencies(CardView, UIController, SoundController)

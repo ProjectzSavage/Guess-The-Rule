@@ -69,13 +69,18 @@ local function dispatch(remoteName: string, payload: any, isReal: boolean, tutor
 	local listeners = listenersByRemote[remoteName]
 	if not listeners then return end
 	local snapshot = table.clone(listeners)
+	local attempted = 0
 	for _, listener in ipairs(snapshot) do
 		if listener.Connected and (not tutorialSafetyOnly or listener.TutorialSafety == true) then
+			attempted += 1
 			local ok, failure = pcall(listener.Handler, payload, isReal)
 			if not ok then
 				warn(string.format("%s: handling %s listener failed: %s", Config.Game.DisplayName, remoteName, tostring(failure)))
 			end
 		end
+	end
+	if remoteName == "CardLockAck" and Config.Debug.CardFocus == true then
+		print(string.format("%s: [CardFocus] CardLockAck dispatch isReal=%s listeners=%d attempted=%d", Config.Game.DisplayName, tostring(isReal), #snapshot, attempted))
 	end
 end
 
@@ -116,6 +121,9 @@ function UIController.Listen(remoteName: string, handler: (any, boolean) -> (), 
 		listenersByRemote[remoteName] = listeners
 	end
 	table.insert(listeners, listener)
+	if remoteName == "CardLockAck" and Config.Debug.CardFocus == true then
+		print(string.format("%s: [CardFocus] CardLockAck listener registered count=%d", Config.Game.DisplayName, #listeners))
+	end
 	if not remoteConnections[remoteName] then
 		local remote = getRemote(remoteName)
 		if remote then

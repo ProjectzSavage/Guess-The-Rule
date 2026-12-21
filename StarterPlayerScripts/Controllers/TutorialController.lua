@@ -36,7 +36,6 @@ local stepLabel: TextLabel? = nil
 local coachBodyLabel: TextLabel? = nil
 local nextButton: GuiButton? = nil
 local skipButton: GuiButton? = nil
-local cachedGui: {[string]: Instance} = {}
 local connections: {RBXScriptConnection} = {}
 local subscriptions: {any} = {}
 local scheduledThreads: {thread} = {}
@@ -70,6 +69,7 @@ local activeArena: Model? = nil
 local activeAvatar: Model? = nil
 local prepareCharacterConnection: RBXScriptConnection? = nil
 local focusSubscription: any = nil
+local bindStepEventListener: ((number?) -> ())? = nil
 local coachMoveTween: Tween? = nil
 local coachViewportConnection: RBXScriptConnection? = nil
 local savedCoachSize: UDim2? = nil
@@ -206,46 +206,67 @@ local function playSound(name: string)
 	if soundController and type(soundController.Play) == "function" then soundController.Play(name) end
 end
 
-local function resolveCachedGui(name: string): Instance?
-	if not gui then return nil end
-	local cached = cachedGui[name]
-	if cached and cached.Parent then return cached end
-	local paths = {
-		GreenPanel = {"MatchHUD", "RoundScreen", "GreenPanel"}, RedPanel = {"MatchHUD", "RoundScreen", "RedPanel"}, ExamplesPanel = {"MatchHUD", "RoundScreen", "ExamplesPanel"}, BadgeRow = {"MatchHUD", "RevealScreen", "BadgeRow"}, PointsLabel = {"MatchHUD", "RevealScreen", "PointsLabel"}, RoundPoints = {"MatchHUD", "RevealScreen", "RoundPoints"},
-		LockInButton = {"MatchHUD", "RoundScreen", "LockInButton"}, ReturnButton = {"MatchHUD", "RoundScreen", "FocusLayer", "ReturnButton"}, FocusHint = {"MatchHUD", "RoundScreen", "FocusLayer", "FocusHint"},
-	}
-	local found: Instance? = gui:FindFirstChild(name)
-	local path = paths[name]
-	if not found and path then
-		found = gui
-		for _, part in ipairs(path) do found = found and found:FindFirstChild(part) end
-	end
-	if found then cachedGui[name] = found end
-	return found
+local function childNames(parent: Instance?): string
+	if not parent then return "<no ancestor>" end
+	local ok, children = pcall(function()
+		local names = {}
+		for _, child in ipairs(parent:GetChildren()) do table.insert(names, child.Name) end
+		table.sort(names)
+		return if #names > 0 then table.concat(names, ", ") else "<none>"
+	end)
+	return if ok then children else "<ancestor unavailable>"
 end
 
-local function cacheStepGuiReferences()
-	if not tutorialData then return end
-	for _, step in ipairs(tutorialData.Coach.Steps) do
-		local spot = step.spot
-		if spot and type(spot.targets) == "table" then
-			for _, name in ipairs(spot.targets) do
-				if type(name) == "string" and string.sub(name, 1, 1) ~= "@" then resolveCachedGui(name) end
-			end
-		end
+local targetPaths: {[string]: {string}} = {
+	GreenPanel = { "MatchHUD", "RoundScreen", "GreenPanel" },
+	RedPanel = { "MatchHUD", "RoundScreen", "RedPanel" },
+	ExamplesPanel = { "MatchHUD", "RoundScreen", "ExamplesPanel" },
+	LockInButton = { "MatchHUD", "RoundScreen", "LockInButton" },
+	ReturnButton = { "MatchHUD", "RoundScreen", "FocusLayer", "ReturnButton" },
+	RuleOptionsContainer = { "MatchHUD", "RulePanel", "RuleOptionsContainer" },
+	FocusHint = { "MatchHUD", "RoundScreen", "FocusLayer", "FocusHint" },
+	BadgeRow = { "MatchHUD", "RevealScreen", "BadgeRow" },
+	PointsLabel = { "MatchHUD", "RevealScreen", "PointsLabel" },
+	RoundPoints = { "MatchHUD", "RevealScreen", "RoundPoints" },
+}
+
+local function resolveGuiTarget(name: string): (Instance?, string, string)
+	if not gui then return nil, "GuessTheRuleGui." .. name, "<ScreenGui unavailable>" end
+	local parts = targetPaths[name] or { name }
+	local path = "GuessTheRuleGui." .. table.concat(parts, ".")
+	local ancestor: Instance = gui
+	for _, part in ipairs(parts) do
+		local ok, child = pcall(function() return ancestor:FindFirstChild(part) end)
+		if not ok or not child then return nil, path, childNames(ancestor) end
+		ancestor = child
 	end
+	return ancestor, path, childNames(ancestor.Parent)
+end
+
+local function resolveTargetInfo(name: string): (GuiObject?, string, string)
+	if name == "@GuideCard" then
+		local id = if tutorialData then tutorialData.GuideCardId else "<missing-id>"
+		local path = "GuessTheRuleGui.MatchHUD.RoundScreen.GridPanel.Container." .. tostring(id)
+		local ok, value = pcall(RoundUI.GetGridCard, id)
+		local parent = RoundUI.GetGridContainer()
+		return if ok and value and value:IsA("GuiObject") then value else nil, path, childNames(parent)
+	elseif name == "@GuideOption" then
+		local id = if tutorialData then tutorialData.GuideOptionId else "<missing-id>"
+		local path = "GuessTheRuleGui.MatchHUD.RulePanel.RuleOptionsContainer." .. tostring(id)
+		local ok, value = pcall(RoundUI.GetRuleOption, id)
+		local parent = resolveGuiTarget("RuleOptionsContainer")
+		return if ok and value and value:IsA("GuiObject") then value else nil, path, childNames(parent)
+	elseif name == "@FocusCard" then
+		local ok, value = pcall(RoundUI.GetFocusCard)
+		return if ok and value and value:IsA("GuiObject") then value else nil, "GuessTheRuleGui.MatchHUD.RoundScreen.FocusLayer.FocusedCardClone", childNames(RoundUI.GetFocusLayer())
+	end
+	local value, path, children = resolveGuiTarget(name)
+	return if value and value:IsA("GuiObject") then value else nil, path, children
 end
 
 local function resolveTarget(name: string): GuiObject?
-	if name == "@GuideCard" then
-		return if tutorialData then RoundUI.GetGridCard(tutorialData.GuideCardId) else nil
-	elseif name == "@GuideOption" then
-		return if tutorialData then RoundUI.GetRuleOption(tutorialData.GuideOptionId) else nil
-	elseif name == "@FocusCard" then
-		return RoundUI.GetFocusCard()
-	end
-	local candidate = resolveCachedGui(name)
-	return if candidate and candidate:IsA("GuiObject") then candidate else nil
+	local target = resolveTargetInfo(name)
+	return target
 end
 
 local function getStepIndex(stepId: string): number?
@@ -256,13 +277,21 @@ local function getStepIndex(stepId: string): number?
 	return nil
 end
 
-local function resolvedSpotlightTargets(step: {[string]: any}): {any}
+local function resolvedSpotlightTargets(step: {[string]: any}, activeStepToken: number): {any}
 	local result: {any} = {}
 	local spot = step.spot
 	if not spot or type(spot.targets) ~= "table" then return result end
 	for _, targetName in ipairs(spot.targets) do
-		local stableName = targetName
-		table.insert(result, function() return resolveTarget(stableName) end)
+		if type(targetName) == "string" then
+			local stableName = targetName
+			table.insert(result, {
+				token = stableName,
+				resolve = function() return resolveTargetInfo(stableName) end,
+				path = function() local _, path = resolveTargetInfo(stableName); return path end,
+				children = function() local _, _, names = resolveTargetInfo(stableName); return names end,
+				stepToken = activeStepToken,
+			})
+		end
 	end
 	return result
 end
@@ -645,8 +674,8 @@ local function updateScores(results: {{[string]: any}})
 	end
 end
 
-local function currentStepTargets(step: {[string]: any}): {any}
-	return resolvedSpotlightTargets(step)
+local function currentStepTargets(step: {[string]: any}, activeStepToken: number): {any}
+	return resolvedSpotlightTargets(step, activeStepToken)
 end
 
 local function rectOverlaps(a: {X: number, Y: number, W: number, H: number}, b: {X: number, Y: number, W: number, H: number}): boolean
@@ -758,6 +787,7 @@ setStepIndex = function(index: number)
 	if not active or exiting or not tutorialData or index < 1 or index > #tutorialData.Coach.Steps or index <= coachIndex then return end
 	stepToken += 1
 	local currentStepToken = stepToken
+	if bindStepEventListener then bindStepEventListener(currentStepToken) end
 	coachIndex = index
 	forceNextAfterTargetTimeout = false
 	currentStep = tutorialData.Coach.Steps[index]
@@ -772,10 +802,16 @@ setStepIndex = function(index: number)
 	else
 		RoundUI.SetTutorialCardFilter(nil)
 	end
-	local targetsForStep = currentStepTargets(step)
+	local targetsForStep = currentStepTargets(step, currentStepToken)
 	local spotOptions = if step.spot then table.clone(step.spot) else nil
 	if step.id == "Pick" then
-		targetsForStep = { function() return RoundUI.GetGridContainer() end }
+		targetsForStep = { {
+			token = "GridContainer",
+			path = "GuessTheRuleGui.MatchHUD.RoundScreen.GridPanel.Container",
+			resolve = function() return RoundUI.GetGridContainer() end,
+			children = function() return childNames(RoundUI.GetGridPanel()) end,
+			stepToken = currentStepToken,
+		} }
 		if spotOptions then
 			spotOptions.marker = function() return RoundUI.GetGridCard(tutorialData.GuideCardId) end
 		end
@@ -783,13 +819,8 @@ setStepIndex = function(index: number)
 	if step.spot and step.spot.dim == true then
 		if spotOptions then
 			spotOptions.stepId = step.id
-			local targetPaths = {
-				GreenPanel = "GuessTheRuleGui.MatchHUD.RoundScreen.GreenPanel", RedPanel = "GuessTheRuleGui.MatchHUD.RoundScreen.RedPanel",
-				ExamplesPanel = "GuessTheRuleGui.MatchHUD.RoundScreen.ExamplesPanel", ReturnButton = "GuessTheRuleGui.MatchHUD.RoundScreen.FocusLayer.ReturnButton",
-				LockInButton = "GuessTheRuleGui.MatchHUD.RoundScreen.LockInButton", BadgeRow = "GuessTheRuleGui.MatchHUD.RevealScreen.BadgeRow",
-				PointsLabel = "GuessTheRuleGui.MatchHUD.RevealScreen.PointsLabel", ["@GuideCard"] = "GuessTheRuleGui.MatchHUD.RoundScreen.GridPanel.Container.Truck",
-			}
-			spotOptions.targetPath = if step.id == "Pick" then "GuessTheRuleGui.MatchHUD.RoundScreen.GridPanel.Container" else table.concat((function() local values = {}; for _, name in ipairs(step.spot.targets) do table.insert(values, targetPaths[name] or ("GuessTheRuleGui." .. name)) end; return values end)(), ", ")
+			spotOptions.stepToken = currentStepToken
+			spotOptions.targetPath = if step.id == "Pick" then "GuessTheRuleGui.MatchHUD.RoundScreen.GridPanel.Container" else table.concat((function() local values = {}; for _, name in ipairs(step.spot.targets) do local _, path = resolveTargetInfo(name); table.insert(values, path) end; return values end)(), ", ")
 			spotOptions.onTargetTimeout = function()
 				if currentStepToken == stepToken and currentStep == step then
 					forceNextAfterTargetTimeout = true
@@ -829,9 +860,6 @@ setStepIndex = function(index: number)
 		end)
 	end
 	if Config.Debug.Tutorial == true and step.id == "Welcome" then debugTutorial("Welcome visible") end
-	if step.advance == "event" and step.event == "CardFocused" and RoundUI.GetFocusCard() then
-		advanceToEvent("CardFocused")
-	end
 end
 
 advanceToEvent = function(eventName: string)
@@ -841,8 +869,7 @@ advanceToEvent = function(eventName: string)
 		if step.advance == "event" and step.event == eventName then eventStepIndex = index; break end
 	end
 	if not eventStepIndex then return end
-	local nextIndex = eventStepIndex + 1
-	if nextIndex > coachIndex then setStepIndex(nextIndex) end
+	if coachIndex == eventStepIndex then setStepIndex(eventStepIndex + 1) end
 end
 
 local function resolveStepIndexAfterNext(step: {[string]: any}): number?
@@ -948,6 +975,7 @@ end
 
 exitTutorial = function(reason: string, withFade: boolean, showToast: boolean)
 	RoundUI.SetTutorialCardFilter(nil)
+	forceNextAfterTargetTimeout = false
 	if exiting then
 		if reason == "destroyed" then
 			flowToken += 1
@@ -1054,10 +1082,10 @@ end
 
 local function prepareHighlightTargetEvent(state: string, cardId: string?)
 	if not active or exiting then return end
-	if state == "Browsing" and currentStepId == "Review" and RoundUI.GetFocusCard() then
-		coachIndex = (getStepIndex("Pick") or 5) - 1
-		setStepIndex(getStepIndex("Pick") or 5)
-	elseif state == "Focused" then
+	if state == "Focused" then
+		local currentFocus = RoundUI.GetFocusCard()
+		if not currentFocus then return end
+		if cardId and currentFocus:GetAttribute("CardId") ~= cardId then return end
 		if cardId then selectedCardId = cardId end
 		advanceToEvent("CardFocused")
 	elseif state == "Locking" then
@@ -1157,11 +1185,15 @@ beginTutorialAtZero = function(token: number)
 	task.spawn(runPreparedTutorial, token)
 end
 
-local function setupStepEventListeners()
+bindStepEventListener = function(activeStepToken: number?)
 	if focusSubscription and type(focusSubscription.Disconnect) == "function" then focusSubscription:Disconnect() end
 	focusSubscription = nil
+	local subscribedToken = activeStepToken or stepToken
 	if type(RoundUI.OnFocusChanged) == "function" then
-		focusSubscription = RoundUI.OnFocusChanged(prepareHighlightTargetEvent)
+		focusSubscription = RoundUI.OnFocusChanged(function(state: string, cardId: string?)
+			if subscribedToken ~= stepToken or not active or exiting then return end
+			prepareHighlightTargetEvent(state, cardId)
+		end)
 	end
 end
 
@@ -1218,7 +1250,7 @@ local function startPrompt()
 		tutorialModeSet = true
 	end
 	openPrompt()
-	setupStepEventListeners()
+	if bindStepEventListener then bindStepEventListener(stepToken) end
 	local duration = math.max(0, Config.Tutorial.JoinCountdown)
 	local endsAt = Workspace:GetServerTimeNow() + duration
 	promptDuration = duration
@@ -1385,7 +1417,6 @@ local function initializeReferences(screenGui: ScreenGui): boolean
 	setRootZ(confirmFrame, Config.Tutorial.ZIndex.Confirm)
 	setRootZ(fadeFrame, Config.Tutorial.ZIndex.Fade)
 	TutorialSpotlight.Init(gui)
-	cacheStepGuiReferences()
 	for _, button in ipairs({ cancelButton, yesButton, noButton, nextButton, skipButton }) do
 		if button and uiAnimator and type(uiAnimator.BindButton) == "function" then uiAnimator.BindButton(button) end
 	end
@@ -1441,7 +1472,7 @@ function TutorialController.Init(screenGui: ScreenGui)
 	enabledByGui = loadTutorialData()
 	if not enabledByGui then return end
 	if not initializeReferences(screenGui) then enabledByGui = false; return end
-	setupStepEventListeners()
+	if bindStepEventListener then bindStepEventListener(stepToken) end
 	local currentUi = uiController
 	if currentUi and type(currentUi.SetTutorialMode) == "function" then currentUi.SetTutorialMode(false) end
 	for _, remoteName in ipairs({ "MatchStarted", "PadStatus", "BotSetup" }) do
