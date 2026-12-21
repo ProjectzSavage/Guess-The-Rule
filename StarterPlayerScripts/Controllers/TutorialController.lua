@@ -850,7 +850,7 @@ updateCoachPlacement = function()
 		{ X = margin, Y = viewport.Y - height - margin },
 		{ X = viewport.X - width - margin, Y = viewport.Y - height - margin },
 	}
-	local lockTarget = resolveTarget("LockInButton")
+	local lockTarget = resolveTargetInfo("LockInButton")
 	local lockRect: {X: number, Y: number, W: number, H: number}? = nil
 	if lockTarget and not targetContainsName(currentStep or {}, "LockInButton") then
 		local origin = spotlightRoot.AbsolutePosition
