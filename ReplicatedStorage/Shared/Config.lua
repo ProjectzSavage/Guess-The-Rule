@@ -61,7 +61,9 @@ Config.UI = {
 		Easing = "Quint",
 		Dim = 0.35,
 		PopDelay = 0.12,
-		MinCardSize = 120,
+		MinCardSize = 80,
+		UseFocusSlot = true,
+		HideHintWhenTight = true,
 	},
 	TimerPulse = {
 		Enabled = true,
@@ -216,6 +218,7 @@ Config.UI = {
 
 Config.Tutorial = {
 	Enabled = true,
+	LockPickToGuide = true,
 	JoinCountdown = 5,
 	StartDelay = 1,
 	PauseCountdownOnConfirm = false,
@@ -253,6 +256,7 @@ Config.Tutorial = {
 		PointerText = "▼",
 	},
 	Coach = {
+		Movable = true,
 		Margin = 12,
 		MoveTime = 0.25,
 		MaxWidth = 520,

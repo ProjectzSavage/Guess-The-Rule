@@ -80,6 +80,7 @@ local promptBaseSize: UDim2? = nil
 local tutorialZeroClock: number? = nil
 local exitGeneration = 0
 local roundOptionsReady = false
+local forceNextAfterTargetTimeout = false
 local activeOptionOrder: {{[string]: any}} = {}
 local promptTick: (number, number) -> ()
 local PrepareTutorial: (number) -> ()
@@ -118,9 +119,7 @@ end
 
 local function findChild(parent: Instance?, name: string): Instance?
 	if not parent then return nil end
-	local direct = parent:FindFirstChild(name)
-	if direct then return direct end
-	return parent:FindFirstChild(name, true)
+	return parent:FindFirstChild(name)
 end
 
 local function requireGui(parent: Instance?, name: string, path: string, className: string): Instance?
@@ -211,8 +210,16 @@ local function resolveCachedGui(name: string): Instance?
 	if not gui then return nil end
 	local cached = cachedGui[name]
 	if cached and cached.Parent then return cached end
-	local direct = gui:FindFirstChild(name)
-	local found = direct or gui:FindFirstChild(name, true)
+	local paths = {
+		GreenPanel = {"MatchHUD", "RoundScreen", "GreenPanel"}, RedPanel = {"MatchHUD", "RoundScreen", "RedPanel"}, ExamplesPanel = {"MatchHUD", "RoundScreen", "ExamplesPanel"}, BadgeRow = {"MatchHUD", "RevealScreen", "BadgeRow"}, PointsLabel = {"MatchHUD", "RevealScreen", "PointsLabel"}, RoundPoints = {"MatchHUD", "RevealScreen", "RoundPoints"},
+		LockInButton = {"MatchHUD", "RoundScreen", "LockInButton"}, ReturnButton = {"MatchHUD", "RoundScreen", "FocusLayer", "ReturnButton"}, FocusHint = {"MatchHUD", "RoundScreen", "FocusLayer", "FocusHint"},
+	}
+	local found: Instance? = gui:FindFirstChild(name)
+	local path = paths[name]
+	if not found and path then
+		found = gui
+		for _, part in ipairs(path) do found = found and found:FindFirstChild(part) end
+	end
 	if found then cachedGui[name] = found end
 	return found
 end
@@ -660,6 +667,10 @@ end
 
 updateCoachPlacement = function()
 	if not coachFrame or not coachFrame.Parent or not gui then return end
+	if Config.Tutorial.Coach.Movable ~= true then
+		if coachMoveTween then coachMoveTween:Cancel(); coachMoveTween = nil end
+		return
+	end
 	local spotlightRoot = gui:FindFirstChild("TutorialSpotlight")
 	if not spotlightRoot or not spotlightRoot:IsA("GuiObject") then return end
 	local viewport = spotlightRoot.AbsoluteSize
@@ -748,15 +759,46 @@ setStepIndex = function(index: number)
 	stepToken += 1
 	local currentStepToken = stepToken
 	coachIndex = index
+	forceNextAfterTargetTimeout = false
 	currentStep = tutorialData.Coach.Steps[index]
 	currentStepId = currentStep.id
 	local step = currentStep
 	if step.id == "Pick" and tutorialData then
 		RoundUI.ScrollToCard(tutorialData.GuideCardId, false)
 	end
+	local isPickStep = step.id == "Pick" or step.id == "Review"
+	if isPickStep and Config.Tutorial.LockPickToGuide == true and tutorialData then
+		RoundUI.SetTutorialCardFilter(function(cardId: string): boolean return cardId == tutorialData.GuideCardId end)
+	else
+		RoundUI.SetTutorialCardFilter(nil)
+	end
 	local targetsForStep = currentStepTargets(step)
+	local spotOptions = if step.spot then table.clone(step.spot) else nil
+	if step.id == "Pick" then
+		targetsForStep = { function() return RoundUI.GetGridContainer() end }
+		if spotOptions then
+			spotOptions.marker = function() return RoundUI.GetGridCard(tutorialData.GuideCardId) end
+		end
+	end
 	if step.spot and step.spot.dim == true then
-		TutorialSpotlight.Show(targetsForStep, step.spot)
+		if spotOptions then
+			spotOptions.stepId = step.id
+			local targetPaths = {
+				GreenPanel = "GuessTheRuleGui.MatchHUD.RoundScreen.GreenPanel", RedPanel = "GuessTheRuleGui.MatchHUD.RoundScreen.RedPanel",
+				ExamplesPanel = "GuessTheRuleGui.MatchHUD.RoundScreen.ExamplesPanel", ReturnButton = "GuessTheRuleGui.MatchHUD.RoundScreen.FocusLayer.ReturnButton",
+				LockInButton = "GuessTheRuleGui.MatchHUD.RoundScreen.LockInButton", BadgeRow = "GuessTheRuleGui.MatchHUD.RevealScreen.BadgeRow",
+				PointsLabel = "GuessTheRuleGui.MatchHUD.RevealScreen.PointsLabel", ["@GuideCard"] = "GuessTheRuleGui.MatchHUD.RoundScreen.GridPanel.Container.Truck",
+			}
+			spotOptions.targetPath = if step.id == "Pick" then "GuessTheRuleGui.MatchHUD.RoundScreen.GridPanel.Container" else table.concat((function() local values = {}; for _, name in ipairs(step.spot.targets) do table.insert(values, targetPaths[name] or ("GuessTheRuleGui." .. name)) end; return values end)(), ", ")
+			spotOptions.onTargetTimeout = function()
+				if currentStepToken == stepToken and currentStep == step then
+					forceNextAfterTargetTimeout = true
+					if nextButton then nextButton.Visible = true; setButtonEnabled(nextButton, true); if nextButton:IsA("TextButton") then nextButton.Text = "NEXT" end end
+					debugTutorial("spotlight target timeout; NEXT enabled for " .. step.id)
+				end
+			end
+		end
+		TutorialSpotlight.Show(targetsForStep, spotOptions)
 	else
 		TutorialSpotlight.Hide(true)
 	end
@@ -770,7 +812,11 @@ setStepIndex = function(index: number)
 	setNextButton(step)
 	if skipButton then skipButton.Visible = true; setButtonEnabled(skipButton, true) end
 	if coachFrame then
-		coachFrame.Visible = true
+		if Config.Tutorial.Coach.Movable ~= true and not coachFrame.Visible and uiAnimator and type(uiAnimator.Open) == "function" then
+			uiAnimator.Open(coachFrame)
+		else
+			coachFrame.Visible = true
+		end
 		coachFrame.Active = true
 		setInteractable(coachFrame, true)
 	end
@@ -888,9 +934,11 @@ local function finishExit(token: number, toastText: string?, wasRealAbort: boole
 		coachFrame.Active = false
 		setInteractable(coachFrame, false)
 		coachFrame.Visible = false
-		if savedCoachSize then coachFrame.Size = savedCoachSize end
-		if savedCoachPosition then coachFrame.Position = savedCoachPosition end
-		if savedCoachAnchor then coachFrame.AnchorPoint = savedCoachAnchor end
+		if Config.Tutorial.Coach.Movable == true then
+			if savedCoachSize then coachFrame.Size = savedCoachSize end
+			if savedCoachPosition then coachFrame.Position = savedCoachPosition end
+			if savedCoachAnchor then coachFrame.AnchorPoint = savedCoachAnchor end
+		end
 	end
 	if coachViewportConnection then coachViewportConnection:Disconnect(); coachViewportConnection = nil end
 	restoreFadeFrame()
@@ -899,6 +947,7 @@ local function finishExit(token: number, toastText: string?, wasRealAbort: boole
 end
 
 exitTutorial = function(reason: string, withFade: boolean, showToast: boolean)
+	RoundUI.SetTutorialCardFilter(nil)
 	if exiting then
 		if reason == "destroyed" then
 			flowToken += 1
@@ -938,7 +987,10 @@ exitTutorial = function(reason: string, withFade: boolean, showToast: boolean)
 	tutorialModeSet = false
 	for _, frame in ipairs({ promptFrame, confirmFrame, coachFrame }) do
 		if frame then
-			if uiAnimator and type(uiAnimator.Close) == "function" then uiAnimator.Close(frame, true) else frame.Visible = false end
+			if frame == coachFrame and Config.Tutorial.Coach.Movable ~= true then
+				if uiAnimator and type(uiAnimator.Close) == "function" then uiAnimator.Close(frame, false) else frame.Visible = false end
+			elseif uiAnimator and type(uiAnimator.Close) == "function" then uiAnimator.Close(frame, true)
+			else frame.Visible = false end
 		end
 	end
 	local toast: string? = nil
@@ -1002,7 +1054,10 @@ end
 
 local function prepareHighlightTargetEvent(state: string, cardId: string?)
 	if not active or exiting then return end
-	if state == "Focused" then
+	if state == "Browsing" and currentStepId == "Review" and RoundUI.GetFocusCard() then
+		coachIndex = (getStepIndex("Pick") or 5) - 1
+		setStepIndex(getStepIndex("Pick") or 5)
+	elseif state == "Focused" then
 		if cardId then selectedCardId = cardId end
 		advanceToEvent("CardFocused")
 	elseif state == "Locking" then
@@ -1213,7 +1268,8 @@ beginGrow = function(token: number)
 end
 
 onNextActivated = function()
-	if not active or exiting or not currentStep or currentStep.advance ~= "next" then return end
+	if not active or exiting or not currentStep or (currentStep.advance ~= "next" and not forceNextAfterTargetTimeout) then return end
+	if forceNextAfterTargetTimeout then forceNextAfterTargetTimeout = false end
 	if currentStep.id == "Welcome" then
 		if not uiController or type(uiController.Emit) ~= "function" then return end
 		local introEndsAt = Workspace:GetServerTimeNow() + Config.Tutorial.IntroSeconds
@@ -1293,23 +1349,23 @@ local function initializeReferences(screenGui: ScreenGui): boolean
 	confirmFrame = if findChild(gui, "TutorialConfirm") and findChild(gui, "TutorialConfirm"):IsA("GuiObject") then findChild(gui, "TutorialConfirm") :: GuiObject else nil
 	coachFrame = if findChild(gui, "TutorialCoach") and findChild(gui, "TutorialCoach"):IsA("GuiObject") then findChild(gui, "TutorialCoach") :: GuiObject else nil
 	fadeFrame = if findChild(gui, "TutorialFade") and findChild(gui, "TutorialFade"):IsA("GuiObject") then findChild(gui, "TutorialFade") :: GuiObject else nil
-	if not promptFrame then warnOnce("gui:TutorialPrompt", "TutorialPrompt is missing; ScreenGui children: " .. childNames(gui)) end
-	if not confirmFrame then warnOnce("gui:TutorialConfirm", "TutorialConfirm is missing; ScreenGui children: " .. childNames(gui)) end
-	if not coachFrame then warnOnce("gui:TutorialCoach", "TutorialCoach is missing; ScreenGui children: " .. childNames(gui)) end
-	if not fadeFrame then warnOnce("gui:TutorialFade", "TutorialFade is missing; ScreenGui children: " .. childNames(gui)) end
+	if not promptFrame then warnOnce("gui:TutorialPrompt", "GuessTheRuleGui.TutorialPrompt is missing; ScreenGui children: " .. childNames(gui)) end
+	if not confirmFrame then warnOnce("gui:TutorialConfirm", "GuessTheRuleGui.TutorialConfirm is missing; ScreenGui children: " .. childNames(gui)) end
+	if not coachFrame then warnOnce("gui:TutorialCoach", "GuessTheRuleGui.TutorialCoach is missing; ScreenGui children: " .. childNames(gui)) end
+	if not fadeFrame then warnOnce("gui:TutorialFade", "GuessTheRuleGui.TutorialFade is missing; ScreenGui children: " .. childNames(gui)) end
 	if not promptFrame or not confirmFrame or not coachFrame or not fadeFrame then return false end
 
-	titleLabel = requireGui(promptFrame, "TitleLabel", "TutorialPrompt.TitleLabel", "TextLabel") :: TextLabel?
-	cancelButton = requireGui(promptFrame, "CancelButton", "TutorialPrompt.CancelButton", "GuiButton") :: GuiButton?
-	confirmPanel = requireGui(confirmFrame, "Panel", "TutorialConfirm.Panel", "GuiObject") :: GuiObject?
+	titleLabel = requireGui(promptFrame, "TitleLabel", "GuessTheRuleGui.TutorialPrompt.TitleLabel", "TextLabel") :: TextLabel?
+	cancelButton = requireGui(promptFrame, "CancelButton", "GuessTheRuleGui.TutorialPrompt.CancelButton", "GuiButton") :: GuiButton?
+	confirmPanel = requireGui(confirmFrame, "Panel", "GuessTheRuleGui.TutorialConfirm.Panel", "GuiObject") :: GuiObject?
 	questionLabel = findText(confirmPanel, "QuestionLabel")
 	confirmBodyLabel = findText(confirmPanel, "BodyLabel")
-	yesButton = requireGui(confirmPanel, "YesButton", "TutorialConfirm.Panel.YesButton", "GuiButton") :: GuiButton?
-	noButton = requireGui(confirmPanel, "NoButton", "TutorialConfirm.Panel.NoButton", "GuiButton") :: GuiButton?
-	stepLabel = requireGui(coachFrame, "StepLabel", "TutorialCoach.StepLabel", "TextLabel") :: TextLabel?
-	coachBodyLabel = requireGui(coachFrame, "BodyLabel", "TutorialCoach.BodyLabel", "TextLabel") :: TextLabel?
-	nextButton = requireGui(coachFrame, "NextButton", "TutorialCoach.NextButton", "GuiButton") :: GuiButton?
-	skipButton = requireGui(coachFrame, "SkipButton", "TutorialCoach.SkipButton", "GuiButton") :: GuiButton?
+	yesButton = requireGui(confirmPanel, "YesButton", "GuessTheRuleGui.TutorialConfirm.Panel.YesButton", "GuiButton") :: GuiButton?
+	noButton = requireGui(confirmPanel, "NoButton", "GuessTheRuleGui.TutorialConfirm.Panel.NoButton", "GuiButton") :: GuiButton?
+	stepLabel = requireGui(coachFrame, "StepLabel", "GuessTheRuleGui.TutorialCoach.StepLabel", "TextLabel") :: TextLabel?
+	coachBodyLabel = requireGui(coachFrame, "BodyLabel", "GuessTheRuleGui.TutorialCoach.BodyLabel", "TextLabel") :: TextLabel?
+	nextButton = requireGui(coachFrame, "NextButton", "GuessTheRuleGui.TutorialCoach.NextButton", "GuiButton") :: GuiButton?
+	skipButton = requireGui(coachFrame, "SkipButton", "GuessTheRuleGui.TutorialCoach.SkipButton", "GuiButton") :: GuiButton?
 	if not titleLabel or not cancelButton or not yesButton or not noButton or not stepLabel or not coachBodyLabel or not nextButton or not skipButton then return false end
 
 	subLabel = findText(promptFrame, "SubLabel")
@@ -1335,7 +1391,7 @@ local function initializeReferences(screenGui: ScreenGui): boolean
 	end
 	setFrameClosed(promptFrame)
 	setFrameClosed(confirmFrame)
-	setFrameClosed(coachFrame)
+	if Config.Tutorial.Coach.Movable == true then setFrameClosed(coachFrame) else coachFrame.Visible = false end
 	setVisible(fadeFrame, false)
 	fadeFrame.Active = false
 	setInteractable(fadeFrame, false)
@@ -1407,6 +1463,7 @@ end
 
 function TutorialController.Start()
 	if started then return end
+	debugTutorial("coach placement mode: " .. (if Config.Tutorial.Coach.Movable == true then "movable" else "studio-position"))
 	started = true
 	if not initialized or not enabledByGui or Config.Tutorial.Enabled ~= true then return end
 	local generation = flowToken

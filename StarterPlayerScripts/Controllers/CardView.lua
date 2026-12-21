@@ -8,6 +8,7 @@ local Config = require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("Co
 local CardView = {}
 
 local template: GuiObject? = nil
+local warnedTemplateMissing = false
 local uiAnimator: any = nil
 local soundController: any = nil
 local cardConfig = Config.UI.Card
@@ -36,7 +37,7 @@ end
 
 local function findDescendant(root: Instance, names: {string}): Instance?
 	for _, name in ipairs(names) do
-		local found = root:FindFirstChild(name, true)
+		local found = root:FindFirstChild(name)
 		if found then return found end
 	end
 	return nil
@@ -164,14 +165,34 @@ function CardView.SetCardGhostHidden(view: any, hidden: boolean)
 end
 
 function CardView.Init(gui: ScreenGui)
-	local templates = gui:FindFirstChild("Templates", true)
+	local templates = gui:FindFirstChild("Templates")
 	local candidate = if templates then templates:FindFirstChild("CardTemplate") else nil
 	if candidate and candidate:IsA("GuiObject") then
 		template = candidate
 	else
 		template = nil
-		warn(string.format("%s: GuessTheRuleGui.Templates.CardTemplate is missing or is not a GuiObject", Config.Game.DisplayName))
+		if not warnedTemplateMissing then
+			warnedTemplateMissing = true
+			warn(string.format("%s: GuessTheRuleGui.Templates.CardTemplate is missing or is not a GuiObject", Config.Game.DisplayName))
+		end
 	end
+end
+
+function CardView.Shake(view: any)
+	local card = if typeof(view) == "Instance" and view:IsA("GuiObject") then view else view and view.Instance
+	if not card or not card:IsA("GuiObject") or not card.Parent then return end
+	local base = card.Position
+	if soundController and type(soundController.Play) == "function" then soundController.Play("Error") end
+	local offset = math.max(2, math.floor((tonumber(Config.UI.Shake.Offset) or 8) * 0.35))
+	local original = base
+	for _, direction in ipairs({-1, 1, -1, 1, 0}) do
+		local target = UDim2.new(base.X.Scale, base.X.Offset + offset * direction, base.Y.Scale, base.Y.Offset)
+		local tween = TweenService:Create(card, cardTweenInfo(0.035), { Position = target })
+		tween:Play()
+		tween.Completed:Wait()
+		if not card.Parent then return end
+	end
+	card.Position = original
 end
 
 function CardView.SetUIAnimator(animator: any)

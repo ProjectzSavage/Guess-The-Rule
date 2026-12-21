@@ -68,6 +68,9 @@ local focusedView: any = nil
 local focusedCardId: string? = nil
 local cachedGridPayload: {any} = {}
 local gridViewById: {[string]: any} = {}
+local tutorialCardFilter: ((string) -> boolean)? = nil
+local focusStage: GuiObject? = nil
+local focusSlot: GuiObject? = nil
 local gridDtoById: {[string]: {[string]: any}} = {}
 local focusClone: any = nil
 local focusDim: Frame? = nil
@@ -75,9 +78,11 @@ local focusTweens: {Tween} = {}
 local focusThreads: {thread} = {}
 local focusControlDesign: {[GuiObject]: any} = {}
 local focusHintTargetPosition: UDim2? = nil
+local focusHintFitVisible = true
 local returnButtonTargetPosition: UDim2? = nil
 local focusScrollSnapshot: any = nil
 local warnedGuiObjects: {[string]: boolean} = {}
+local namedGuiCache: {[Instance]: {[string]: Instance}} = {}
 local focusCard: ((any, {[string]: any}) -> ())? = nil
 local returnFocusedCard: (() -> ())? = nil
 local clearFocus: (() -> ())? = nil
@@ -92,9 +97,39 @@ local tutorialStatusVisibility: {[GuiObject]: {Visible: boolean, Text: string?}}
 
 local function findNamed(root: Instance?, names: {string}): Instance?
 	if not root then return nil end
+	local paths: {[string]: {string}} = {
+		RoundScreen = {"MatchHUD", "RoundScreen"}, MatchTitle = {"MatchHUD", "MatchTitle"}, TotalScoreLabel = {"MatchHUD", "TotalScoreLabel"},
+		RoundLabel = {"MatchHUD", "RoundScreen", "RoundLabel"}, PhaseLabel = {"MatchHUD", "RoundScreen", "PhaseLabel"}, TimerLabel = {"MatchHUD", "RoundScreen", "TimerLabel"},
+		MatchTimer = {"MatchHUD", "RoundScreen", "MatchTimer"}, CountdownLabel = {"MatchHUD", "RoundScreen", "CountdownLabel"}, PickStatusLabel = {"MatchHUD", "RoundScreen", "PickStatusLabel"},
+		PickProgressLabel = {"MatchHUD", "RoundScreen", "PickProgressLabel"}, LockedCountLabel = {"MatchHUD", "RoundScreen", "LockedCountLabel"}, WaitingForOthersLabel = {"MatchHUD", "RoundScreen", "WaitingForOthersLabel"},
+		PracticeBanner = {"MatchHUD", "RoundScreen", "PracticeBanner"}, GreenPanel = {"MatchHUD", "RoundScreen", "GreenPanel"}, RedPanel = {"MatchHUD", "RoundScreen", "RedPanel"},
+		ExamplesPanel = {"MatchHUD", "RoundScreen", "ExamplesPanel"}, GridPanel = {"MatchHUD", "RoundScreen", "GridPanel"}, LockInButton = {"MatchHUD", "RoundScreen", "LockInButton"},
+		FocusLayer = {"MatchHUD", "RoundScreen", "FocusLayer"}, RulePanel = {"MatchHUD", "RulePanel"}, YourCardSlot = {"MatchHUD", "RulePanel", "YourCardSlot"},
+		NoCardPointsNote = {"MatchHUD", "RulePanel", "NoCardPointsNote"}, NoCardNote = {"MatchHUD", "RulePanel", "NoCardNote"},
+		RuleOptionsContainer = {"MatchHUD", "RulePanel", "RuleOptionsContainer"}, RuleOptions = {"MatchHUD", "RulePanel", "RuleOptions"},
+		SkipPracticeButton = {"MatchHUD", "RevealScreen", "SkipPracticeButton"},
+	}
+	local generic = { Container = true, Panel = true, Title = true, Label = true, Button = true }
+	local cache = namedGuiCache[root]
+	if not cache then cache = {}; namedGuiCache[root] = cache end
 	for _, name in ipairs(names) do
-		local object = root:FindFirstChild(name, true)
-		if object then return object end
+		local cached = cache[name]
+		if cached and cached.Parent then return cached end
+		local path = paths[name]
+		if path and root == gui then
+			local object: Instance? = root
+			for _, part in ipairs(path) do object = object and object:FindFirstChild(part) end
+			if object then cache[name] = object; return object end
+			if generic[name] then continue end
+			local fallback = root:FindFirstChild(name, true)
+			if fallback then cache[name] = fallback; return fallback end
+		elseif generic[name] then
+			local object = root:FindFirstChild(name)
+			if object then cache[name] = object; return object end
+		else
+			local object = root:FindFirstChild(name, true)
+			if object then cache[name] = object; return object end
+		end
 	end
 	return nil
 end
@@ -200,9 +235,7 @@ end
 
 local function resolveChild(parent: Instance?, name: string): Instance?
 	if not parent then return nil end
-	local direct = parent:FindFirstChild(name)
-	if direct then return direct end
-	return parent:FindFirstChild(name, true)
+	return parent:FindFirstChild(name)
 end
 
 local function childNames(parent: Instance?): string
@@ -227,18 +260,22 @@ local function resolveGuiObject(parent: Instance?, name: string, path: string): 
 end
 
 local function resolveFocusReferences(root: ScreenGui)
-	local roundScreenObject = resolveGuiObject(root, "RoundScreen", "RoundScreen")
-	roundScreen = roundScreenObject
-	gridPanel = resolveGuiObject(roundScreen, "GridPanel", "RoundScreen.GridPanel")
-	gridContainer = resolveGuiObject(gridPanel, "Container", "RoundScreen.GridPanel.Container")
+	local matchHud = root:FindFirstChild("MatchHUD")
+	local roundScreenCandidate = matchHud and matchHud:FindFirstChild("RoundScreen")
+	roundScreen = if roundScreenCandidate and roundScreenCandidate:IsA("GuiObject") then roundScreenCandidate else nil
+	if not roundScreen then warnMissingGui("GuessTheRuleGui.MatchHUD.RoundScreen", matchHud) end
+	gridPanel = resolveGuiObject(roundScreen, "GridPanel", "GuessTheRuleGui.MatchHUD.RoundScreen.GridPanel")
+	gridContainer = resolveGuiObject(gridPanel, "Container", "GuessTheRuleGui.MatchHUD.RoundScreen.GridPanel.Container")
 	local lockCandidate = resolveChild(roundScreen, "LockInButton")
 	lockInButton = if lockCandidate and lockCandidate:IsA("GuiButton") then lockCandidate else nil
-	if not lockInButton then warnMissingGui("RoundScreen.LockInButton", roundScreen) end
+	if not lockInButton then warnMissingGui("GuessTheRuleGui.MatchHUD.RoundScreen.LockInButton", roundScreen) end
 	lockButtonLabel = if lockInButton then findTextTarget(lockInButton) else nil
 	local focusCandidate = roundScreen and roundScreen:FindFirstChild("FocusLayer")
+	local focusSlotCandidate = roundScreen and roundScreen:FindFirstChild("FocusSlot")
+	focusSlot = if focusSlotCandidate and focusSlotCandidate:IsA("Frame") then focusSlotCandidate else nil
 	focusLayer = if focusCandidate and focusCandidate:IsA("GuiObject") then focusCandidate else nil
 	if not focusLayer then
-		warnMissingGui("RoundScreen.FocusLayer (direct child)", roundScreen)
+		warnMissingGui("GuessTheRuleGui.MatchHUD.RoundScreen.FocusLayer (direct child)", roundScreen)
 	else
 		local unsupported = false
 		for _, child in ipairs(focusLayer:GetChildren()) do
@@ -257,21 +294,21 @@ local function resolveFocusReferences(root: ScreenGui)
 			ancestor = ancestor.Parent
 		end
 		if unsupported then
-			warnMissingGui("RoundScreen.FocusLayer (must be direct with no affecting layout/padding/UIScale)", roundScreen)
+			warnMissingGui("GuessTheRuleGui.MatchHUD.RoundScreen.FocusLayer (must be direct with no affecting layout/padding/UIScale)", roundScreen)
 			focusLayer = nil
 		end
 	end
-	local returnCandidate = focusLayer and focusLayer:FindFirstChild("ReturnButton")
+	local returnCandidate = focusLayer and (focusLayer:FindFirstChild("ReturnButton") or (roundScreen and roundScreen:FindFirstChild("ReturnButton")))
 	returnButton = if returnCandidate and returnCandidate:IsA("GuiButton") then returnCandidate else nil
-	if not returnButton then warnMissingGui("RoundScreen.FocusLayer.ReturnButton (direct child)", focusLayer) end
-	if returnButton and returnButton.Parent ~= focusLayer then returnButton = nil end
-	local hintCandidate = focusLayer and focusLayer:FindFirstChild("FocusHint")
+	if not returnButton then warnMissingGui("GuessTheRuleGui.MatchHUD.RoundScreen.FocusLayer.ReturnButton (direct child)", focusLayer) end
+	if returnButton and returnButton.Parent ~= focusLayer and focusLayer then returnButton.Parent = focusLayer end
+	local hintCandidate = focusLayer and (focusLayer:FindFirstChild("FocusHint") or (roundScreen and roundScreen:FindFirstChild("FocusHint")))
 	focusHint = if hintCandidate and hintCandidate:IsA("GuiObject") then hintCandidate else nil
-	if focusHint and focusHint.Parent ~= focusLayer then focusHint = nil end
-	if not focusHint then warnMissingGui("RoundScreen.FocusLayer.FocusHint (direct child)", focusLayer) end
+	if focusHint and focusHint.Parent ~= focusLayer and focusLayer then focusHint.Parent = focusLayer end
+	if not focusHint then warnMissingGui("GuessTheRuleGui.MatchHUD.RoundScreen.FocusLayer.FocusHint (direct child)", focusLayer) end
 	focusHintTextObject = if focusHint then findTextTarget(focusHint) else nil
 	if focusHint and not focusHintTextObject then
-		warnMissingGui("RoundScreen.FocusLayer.FocusHint text", focusHint)
+		warnMissingGui("GuessTheRuleGui.MatchHUD.RoundScreen.FocusLayer.FocusHint text", focusHint)
 		focusHint = nil
 	end
 	if focusHintTextObject and (focusHintTextObject:IsA("TextLabel") or focusHintTextObject:IsA("TextButton") or focusHintTextObject:IsA("TextBox")) then
@@ -283,17 +320,17 @@ local function resolveFocusReferences(root: ScreenGui)
 	if not examplesPanel then
 		if not warnedGuiObjects.ExamplesPanel then
 			warnedGuiObjects.ExamplesPanel = true
-			warn(string.format("%s: ExamplesPanel not found; examples will not be shown/dimmed", Config.Game.DisplayName))
+			warn(string.format("%s: GuessTheRuleGui.MatchHUD.RoundScreen.ExamplesPanel not found; examples will not be shown/dimmed", Config.Game.DisplayName))
 		end
 		greenPanel = nil
 		redPanel = nil
 		greenContainer = nil
 		redContainer = nil
 	else
-		greenPanel = resolveGuiObject(examplesPanel, "GreenPanel", "RoundScreen.ExamplesPanel.GreenPanel")
-		redPanel = resolveGuiObject(examplesPanel, "RedPanel", "RoundScreen.ExamplesPanel.RedPanel")
-		greenContainer = resolveGuiObject(greenPanel, "Container", "RoundScreen.ExamplesPanel.GreenPanel.Container")
-		redContainer = resolveGuiObject(redPanel, "Container", "RoundScreen.ExamplesPanel.RedPanel.Container")
+		greenPanel = resolveGuiObject(examplesPanel, "GreenPanel", "GuessTheRuleGui.MatchHUD.RoundScreen.ExamplesPanel.GreenPanel")
+		redPanel = resolveGuiObject(examplesPanel, "RedPanel", "GuessTheRuleGui.MatchHUD.RoundScreen.ExamplesPanel.RedPanel")
+		greenContainer = resolveGuiObject(greenPanel, "Container", "GuessTheRuleGui.MatchHUD.RoundScreen.ExamplesPanel.GreenPanel.Container")
+		redContainer = resolveGuiObject(redPanel, "Container", "GuessTheRuleGui.MatchHUD.RoundScreen.ExamplesPanel.RedPanel.Container")
 	end
 
 	focusModeAvailable = roundScreen ~= nil
@@ -406,114 +443,35 @@ local function createFocusTween(object: Instance, goals: {[string]: any}, durati
 	return tween
 end
 
-local function getControlTransparency(object: Instance, property: string): number
-	local attributes = {
-		BackgroundTransparency = "BaseBackgroundTransparency",
-		TextTransparency = "BaseTextTransparency",
-		TextStrokeTransparency = "BaseTextStrokeTransparency",
-		ImageTransparency = "BaseImageTransparency",
-		Transparency = "BaseStrokeTransparency",
-	}
-	local attribute = attributes[property]
-	local saved = attribute and object:GetAttribute(attribute)
-	if type(saved) == "number" then return saved end
-	local root = if object:IsA("GuiObject") then object else object.Parent
-	local snapshot = root and root:IsA("GuiObject") and focusControlDesign[root]
-	local byObject = snapshot and snapshot.Transparency[object]
-	local value = byObject and byObject[property]
-	if type(value) == "number" then return value end
-	local ok, current = pcall(function() return (object :: any)[property] end)
-	return if ok and type(current) == "number" then current else 0
-end
-
-local function addTransparencyGoals(root: GuiObject, goalsByObject: {[Instance]: {[string]: any}}, hidden: boolean)
-	local objects: {Instance} = { root }
-	for _, descendant in ipairs(root:GetDescendants()) do table.insert(objects, descendant) end
-	for _, object in ipairs(objects) do
-		local properties: {string} = {}
-		if object:IsA("GuiObject") then table.insert(properties, "BackgroundTransparency") end
-		if object:IsA("TextLabel") or object:IsA("TextButton") or object:IsA("TextBox") then
-			table.insert(properties, "TextTransparency")
-			table.insert(properties, "TextStrokeTransparency")
-		end
-		if object:IsA("ImageLabel") or object:IsA("ImageButton") then table.insert(properties, "ImageTransparency") end
-		if object:IsA("UIStroke") then table.insert(properties, "Transparency") end
-		for _, property in ipairs(properties) do
-			local goals = goalsByObject[object]
-			if not goals then goals = {}; goalsByObject[object] = goals end
-			goals[property] = if hidden then 1 else getControlTransparency(object, property)
-		end
-	end
-end
-
-local function captureFocusControl(root: GuiObject?)
-	if not root then return end
-	local snapshot: {[string]: any} = {
-		Position = root.Position,
-		AnchorPoint = root.AnchorPoint,
-		Size = root.Size,
-		Visible = root.Visible,
-		Active = root.Active,
-		ZIndexes = {},
-		Transparency = {},
-	}
-	pcall(function() snapshot.Interactable = root.Interactable end)
-	if root:IsA("GuiButton") then snapshot.AutoButtonColor = root.AutoButtonColor end
-	local objects: {Instance} = { root }
-	for _, descendant in ipairs(root:GetDescendants()) do table.insert(objects, descendant) end
-	for _, object in ipairs(objects) do
-		if object:IsA("GuiObject") then snapshot.ZIndexes[object] = object.ZIndex end
-		local properties: {string} = {}
-		if object:IsA("GuiObject") then table.insert(properties, "BackgroundTransparency") end
-		if object:IsA("TextLabel") or object:IsA("TextButton") or object:IsA("TextBox") then
-			table.insert(properties, "TextTransparency")
-			table.insert(properties, "TextStrokeTransparency")
-		end
-		if object:IsA("ImageLabel") or object:IsA("ImageButton") then table.insert(properties, "ImageTransparency") end
-		if object:IsA("UIStroke") then table.insert(properties, "Transparency") end
-		local values: {[string]: number} = {}
-		for _, property in ipairs(properties) do
-			local ok, value = pcall(function() return (object :: any)[property] end)
-			if ok and type(value) == "number" then values[property] = value end
-		end
-		if next(values) then snapshot.Transparency[object] = values end
-	end
-	focusControlDesign[root] = snapshot
-end
-
-local function applyControlTransparency(root: GuiObject?, hidden: boolean)
-	if not root then return end
-	local goals: {[Instance]: {[string]: any}} = {}
-	addTransparencyGoals(root, goals, hidden)
-	for object, properties in pairs(goals) do
-		for property, value in pairs(properties) do setFocusProperty(object, property, value) end
-	end
-end
-
 local function animateControl(root: GuiObject?, hidden: boolean, duration: number, token: number, targetPosition: UDim2?, onDone: (() -> ())?)
 	if not root or not root.Parent then if onDone then onDone() end; return end
 	local goalsByObject: {[Instance]: {[string]: any}} = {}
-	addTransparencyGoals(root, goalsByObject, hidden)
-	local rootGoals = goalsByObject[root]
-	if not rootGoals then rootGoals = {}; goalsByObject[root] = rootGoals end
+	local rootGoals: {[string]: any} = {}
+	goalsByObject[root] = rootGoals
 	if targetPosition then rootGoals.Position = targetPosition end
+	if not hidden then root.Visible = true end
 	local keys = 0
 	local completed = 0
 	local function oneDone()
 		completed += 1
-		if completed >= keys and token == focusToken and onDone then onDone() end
+		if completed >= keys and token == focusToken then
+			if hidden and root.Parent then root.Visible = false end
+			if onDone then onDone() end
+		end
 	end
 	for object, properties in pairs(goalsByObject) do
 		keys += 1
 		createFocusTween(object, properties, duration, Enum.EasingDirection.Out, token, oneDone)
 	end
-	if keys == 0 and onDone then onDone() end
+	if keys == 0 then
+		if hidden and root.Parent then root.Visible = false end
+		if onDone then onDone() end
+	end
 end
 
 local function snapControl(root: GuiObject?, visible: boolean, position: UDim2?)
 	if not root or not root.Parent then return end
 	if position then root.Position = position end
-	applyControlTransparency(root, not visible)
 	root.Visible = visible
 	root.Active = false
 	setInteractable(root, false)
@@ -551,11 +509,31 @@ local function hideFocusLayer()
 	setInteractable(focusLayer, false)
 end
 
+local function debugFocusControls()
+	if Config.Debug.CardFocus ~= true then return end
+	for _, control in ipairs({ focusHint, returnButton }) do
+		if control then
+			local ancestors = {}
+			local parent = control.Parent
+			while parent do table.insert(ancestors, parent:GetFullName()); parent = parent.Parent end
+			local transparencies = {}
+			local function addTransparency(object: Instance, property: string)
+				local ok, value = pcall(function() return (object :: any)[property] end)
+				if ok then table.insert(transparencies, property .. "=" .. tostring(value)) end
+			end
+			addTransparency(control, "BackgroundTransparency")
+			if control:IsA("TextLabel") or control:IsA("TextButton") then addTransparency(control, "TextTransparency") end
+			if control:IsA("ImageLabel") or control:IsA("ImageButton") then addTransparency(control, "ImageTransparency") end
+			debugCardFocus(string.format("control %s visible=%s absPos=%s absSize=%s ZIndex=%d transparency={%s} ancestors={%s}", control:GetFullName(), tostring(control.Visible), tostring(control.AbsolutePosition), tostring(control.AbsoluteSize), control.ZIndex, table.concat(transparencies, ","), table.concat(ancestors, " <- ")))
+		end
+	end
+end
+
 local function setFocusControlsVisible(visible: boolean, animate: boolean?)
 	local token = focusToken
 	if visible then
 		if not focusHintTargetPosition or not returnButtonTargetPosition then
-			snapControl(focusHint, true, nil)
+			snapControl(focusHint, focusHintFitVisible, nil)
 			snapControl(returnButton, true, nil)
 			setFocusLayerInput(true)
 			return
@@ -564,9 +542,10 @@ local function setFocusControlsVisible(visible: boolean, animate: boolean?)
 		local buttonStart = controlStartPosition(returnButtonTargetPosition)
 		if animate == true then
 			snapControl(focusHint, false, hintStart)
+			if not focusHintFitVisible and focusHint then focusHint.Visible = false end
 			snapControl(returnButton, false, buttonStart)
 		else
-			snapControl(focusHint, true, focusHintTargetPosition)
+			snapControl(focusHint, focusHintFitVisible, focusHintTargetPosition)
 			snapControl(returnButton, true, returnButtonTargetPosition)
 		end
 		if returnButton then
@@ -576,14 +555,15 @@ local function setFocusControlsVisible(visible: boolean, animate: boolean?)
 		if animate == true then
 			scheduleFocus(Config.UI.Focus.PopDelay, token, function()
 			if focusState ~= "Focused" and focusState ~= "Locked" then return end
-			if focusHint then focusHint.Visible = true end
+			if focusHint then focusHint.Visible = focusHintFitVisible end
 			if returnButton then returnButton.Visible = true end
-			animateControl(focusHint, false, 0.22, token, focusHintTargetPosition, nil)
+			if focusHintFitVisible then animateControl(focusHint, false, 0.22, token, focusHintTargetPosition, nil) end
 			animateControl(returnButton, false, 0.22, token, returnButtonTargetPosition, function()
 					if token == focusToken and focusState == "Focused" then
 						returnButton.Active = true
 						setInteractable(returnButton, true)
 						setFocusLayerInput(true)
+						debugFocusControls()
 					end
 				end)
 				if lockInButton then setButtonEnabled(lockInButton, true) end
@@ -593,7 +573,9 @@ local function setFocusControlsVisible(visible: boolean, animate: boolean?)
 				returnButton.Active = focusState == "Focused"
 				setInteractable(returnButton, focusState == "Focused")
 			end
+			if focusHint and not focusHintFitVisible then focusHint.Visible = false end
 			setFocusLayerInput(focusState == "Focused")
+			if focusState == "Focused" then debugFocusControls() end
 		end
 	else
 		if animate == true then
@@ -971,7 +953,7 @@ local function populateGrid(cardDtos: any)
 	end
 	local layout = grid:FindFirstChildWhichIsA("UIGridLayout")
 	if not layout then
-		warnMissingGui("RoundScreen.GridPanel.Container.UIGridLayout", grid)
+		warnMissingGui("GuessTheRuleGui.MatchHUD.RoundScreen.GridPanel.Container.UIGridLayout", grid)
 	else
 		layout.FillDirectionMaxCells = math.ceil(math.sqrt(Config.Game.GridSize))
 	end
@@ -991,6 +973,10 @@ local function populateGrid(cardDtos: any)
 			if clicked then
 				table.insert(cardConnections, clicked:Connect(function(cardId: string)
 					if type(cardId) ~= "string" or not IsGridInteractive() then return end
+					if tutorialCardFilter and not tutorialCardFilter(cardId) then
+						if cardView and type(cardView.Shake) == "function" then cardView.Shake(gridViewById[cardId]) end
+						return
+					end
 					local liveView = gridViewById[cardId]
 					local liveDto = gridDtoById[cardId]
 					if liveView and liveDto and focusCard then focusCard(liveView, liveDto) end
@@ -1110,17 +1096,23 @@ end
 
 local function layoutFocusStack(original: GuiObject): any
 	if not focusLayer or not gridPanel then return nil end
-	local stageTop = gridPanel.AbsolutePosition.Y
-	local stageBottom = stageTop + gridPanel.AbsoluteSize.Y
+	focusHintFitVisible = true
+	focusStage = if Config.UI.Focus.UseFocusSlot == true and focusSlot and focusSlot.Parent then focusSlot else gridContainer or gridPanel
+	local stage = focusStage
+	local stageTop = stage.AbsolutePosition.Y
+	local stageBottom = stageTop + stage.AbsoluteSize.Y
 	local title = findNamed(roundScreen, { "MatchTitle", "RoundTitle", "RoundLabel", "PhaseLabel", "Title" })
 	if title and title:IsA("GuiObject") and title.Visible then
 		local titleBottom = title.AbsolutePosition.Y + title.AbsoluteSize.Y
 		if titleBottom > stageTop and title.AbsolutePosition.Y < stageBottom then stageTop = titleBottom + Config.UI.Focus.Gap end
 	end
 	local stageRect = {
-		pos = Vector2.new(gridPanel.AbsolutePosition.X, stageTop),
-		size = Vector2.new(gridPanel.AbsoluteSize.X, math.max(0, stageBottom - stageTop)),
+		pos = Vector2.new(stage.AbsolutePosition.X, stageTop),
+		size = Vector2.new(stage.AbsoluteSize.X, math.max(0, stageBottom - stageTop)),
 	}
+	local stagePadding = math.max(0, tonumber(Config.UI.Focus.Padding) or 0) * math.min(stageRect.size.X, stageRect.size.Y)
+	stageRect.pos += Vector2.new(stagePadding, stagePadding)
+	stageRect.size -= Vector2.new(stagePadding * 2, stagePadding * 2)
 	local hintHeight = math.max(focusHint and focusHint.AbsoluteSize.Y or 0, 28)
 	local buttonHeight = math.max(returnButton and returnButton.AbsoluteSize.Y or 0, 40)
 	local gap = math.max(0, tonumber(Config.UI.Focus.Gap) or 12)
@@ -1133,19 +1125,35 @@ local function layoutFocusStack(original: GuiObject): any
 	local aspect = if source.Y > 0 then source.X / source.Y else 0.75
 	local cardHeight = math.min(maxHeight, maxWidth / math.max(aspect, 0.2))
 	local cardWidth = cardHeight * aspect
-	local minSize = math.max(1, tonumber(Config.UI.Focus.MinCardSize) or 120)
+	local minSize = math.max(1, tonumber(Config.UI.Focus.MinCardSize) or 80)
 	if cardHeight >= minSize and cardWidth >= minSize then
 		cardHeight = math.max(cardHeight, minSize)
 		cardWidth = math.max(cardWidth, minSize)
 	end
 	cardWidth = math.min(cardWidth, maxWidth)
 	cardHeight = math.min(cardHeight, maxHeight)
-	local totalHeight = cardHeight + gap + hintHeight + gap + buttonHeight
-	local groupTop = stageRect.pos.Y + math.max(0, (stageRect.size.Y - totalHeight) * 0.5)
+	local available = math.max(1, stageRect.size.Y - 2 * gap)
+	local function requiredStackHeight(): number
+		return cardHeight + hintHeight + buttonHeight + gap * (if hintHeight > 0 then 2 else 1)
+	end
+	if requiredStackHeight() > available and cardHeight > minSize then
+		cardHeight = minSize
+		cardWidth = math.min(maxWidth, math.max(minSize, cardHeight * aspect))
+	end
+	if requiredStackHeight() > available then gap = math.min(gap, 6) end
+	if requiredStackHeight() > available and Config.UI.Focus.HideHintWhenTight == true then hintHeight = 0 end
+	if requiredStackHeight() > available then buttonHeight = math.max(1, buttonHeight * 0.8) end
+	if requiredStackHeight() > available then
+		cardHeight = math.max(1, available - hintHeight - buttonHeight - gap * (if hintHeight > 0 then 2 else 1))
+		cardWidth = math.min(cardWidth, cardHeight * aspect)
+	end
+	local totalHeight = requiredStackHeight()
+	local groupTop = math.clamp(stageRect.pos.Y + (stageRect.size.Y - totalHeight) * 0.5, stageRect.pos.Y, math.max(stageRect.pos.Y, stageRect.pos.Y + stageRect.size.Y - totalHeight))
 	local centerX = stageRect.pos.X + stageRect.size.X * 0.5
 	local cardRect = { pos = Vector2.new(centerX - cardWidth * 0.5, groupTop), size = Vector2.new(cardWidth, cardHeight) }
 	local hintRect = { pos = Vector2.new(centerX - math.max(focusHint and focusHint.AbsoluteSize.X or 0, 1) * 0.5, groupTop + cardHeight + gap), size = Vector2.new(focusHint and focusHint.AbsoluteSize.X or 0, hintHeight) }
-	local buttonRect = { pos = Vector2.new(centerX - math.max(returnButton and returnButton.AbsoluteSize.X or 0, 1) * 0.5, hintRect.pos.Y + hintHeight + gap), size = Vector2.new(returnButton and returnButton.AbsoluteSize.X or 0, buttonHeight) }
+	local buttonY = if hintHeight > 0 then hintRect.pos.Y + hintHeight + gap else groupTop + cardHeight + gap
+	local buttonRect = { pos = Vector2.new(centerX - math.max(returnButton and returnButton.AbsoluteSize.X or 0, 1) * 0.5, buttonY), size = Vector2.new(returnButton and returnButton.AbsoluteSize.X or 0, buttonHeight) }
 	local cardTarget = ToLayer(cardRect)
 	local hintTarget = ToLayer(hintRect)
 	local buttonTarget = ToLayer(buttonRect)
@@ -1161,8 +1169,11 @@ local function layoutFocusStack(original: GuiObject): any
 			if descendant:IsA("GuiObject") then descendant.ZIndex = 9998 end
 		end
 	end
-	if focusHint then focusHint.Size = UDim2.fromOffset(hintRect.size.X, hintRect.size.Y) end
+	if focusHint then focusHintFitVisible = hintHeight > 0; focusHint.Size = UDim2.fromOffset(hintRect.size.X, hintRect.size.Y); focusHint.Visible = focusHintFitVisible end
 	if returnButton then returnButton.Size = UDim2.fromOffset(buttonRect.size.X, buttonRect.size.Y) end
+	local stackBottom = buttonRect.pos.Y + buttonRect.size.Y
+	local overflow = math.max(0, stageRect.pos.Y - groupTop) + math.max(0, stackBottom - (stageRect.pos.Y + stageRect.size.Y))
+	debugCardFocus(string.format("focus fit stage=%s stackTop=%.1f stackBottom=%.1f overflow=%.1f card=%.1fx%.1f gap=%.1f hint=%.1f return=%.1f", tostring(stage:GetFullName()), groupTop, stackBottom, overflow, cardWidth, cardHeight, gap, hintHeight, buttonHeight))
 	return stageRect, cardTarget, hintTarget, buttonTarget
 end
 
@@ -1182,6 +1193,7 @@ local function finishFocusArrival(token: number, clone: GuiObject)
 	focusBusy = false
 	setFocusControlsVisible(true, true)
 	debugFocusGeometry("arrived", cardGui(focusedView), nil, nil, clone)
+
 	local tutorialMode = uiController and type(uiController.IsTutorial) == "function" and uiController.IsTutorial()
 	if not tutorialMode and (pendingAutoLock or (currentPickEndsAt and workspace:GetServerTimeNow() >= currentPickEndsAt)) then
 		pendingAutoLock = false
@@ -1670,6 +1682,10 @@ function RoundUI.Init(screenGui: ScreenGui)
 	clearOptions()
 	clearAnimationTargets()
 	gui = screenGui
+	table.clear(namedGuiCache)
+	for _, name in ipairs({ "RoundScreen", "MatchTitle", "TotalScoreLabel", "RoundLabel", "PhaseLabel", "TimerLabel", "MatchTimer", "CountdownLabel", "PickStatusLabel", "PickProgressLabel", "LockedCountLabel", "WaitingForOthersLabel", "PracticeBanner", "GreenPanel", "RedPanel", "GridPanel", "LockInButton", "FocusLayer", "RulePanel", "YourCardSlot", "NoCardPointsNote", "RuleOptionsContainer", "SkipPracticeButton" }) do
+		findNamed(screenGui, { name })
+	end
 	lockButtonOriginalText = nil
 	focusHintOriginalText = nil
 	focusHintTextObject = nil
@@ -1678,6 +1694,8 @@ function RoundUI.Init(screenGui: ScreenGui)
 	roundScreen = nil
 	gridPanel = nil
 	gridContainer = nil
+	focusSlot = nil
+	focusStage = nil
 	lockInButton = nil
 	lockButtonLabel = nil
 	focusLayer = nil
@@ -1784,7 +1802,11 @@ function RoundUI.OnRoundStart(payload: {[string]: any})
 end
 
 function RoundUI.OnCardLockAck(payload: {[string]: any})
-	if type(payload) ~= "table" or not lockPending then return end
+	if type(payload) ~= "table" then return end
+	local ackCardId = if type(payload.cardId) == "string" then payload.cardId else selectedCardId
+	local liveAckCard = if ackCardId then RoundUI.GetGridCard(ackCardId) else nil
+	if not liveAckCard or not liveAckCard.Parent or not gui or not liveAckCard:IsDescendantOf(gui) then return end
+	if not lockPending then return end
 	if focusClone and not focusReferencesAvailable() and failFocusToSelection then failFocusToSelection() end
 	lockPending = false
 	if payload.ok == true then
@@ -1921,6 +1943,13 @@ function RoundUI.OnMatchEnded(_payload: any?)
 	pendingAutoLock = false
 end
 
+function RoundUI.GetGridPanel(): GuiObject? return gridPanel end
+function RoundUI.GetGridContainer(): GuiObject? return gridContainer end
+function RoundUI.GetReturnButton(): GuiButton? return returnButton end
+function RoundUI.GetFocusHint(): GuiObject? return focusHint end
+function RoundUI.GetFocusStage(): GuiObject? return focusStage or gridContainer or gridPanel end
+function RoundUI.SetTutorialCardFilter(filter: ((string) -> boolean)?) tutorialCardFilter = filter end
+
 function RoundUI.GetGridCard(cardId: string): GuiObject?
 	if type(cardId) ~= "string" then return nil end
 	return cardGui(gridViewById[cardId])
@@ -1994,6 +2023,9 @@ function RoundUI.Destroy()
 	clearCards()
 	clearOptions()
 	gui = nil
+	tutorialCardFilter = nil
+	focusStage = nil
+	focusSlot = nil
 end
 
 return RoundUI

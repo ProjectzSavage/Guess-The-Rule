@@ -24,6 +24,12 @@ local showing = false
 local token = 0
 local pointerClock = 0
 local pointerBase = Vector2.zero
+local markerTarget: any = nil
+local timeoutCallback: (() -> ())? = nil
+local timeoutWarned = false
+local debugResolved = false
+local stepName = "?"
+local failedPath = "<unknown>"
 
 local function cancelTweens()
 	local pending = table.clone(activeTweens)
@@ -67,7 +73,7 @@ end
 
 local function rectForTarget(target: Instance): {X: number, Y: number, W: number, H: number}?
 	local activeRoot = root
-	if not activeRoot or not gui or not gui.Enabled or not target:IsA("GuiObject") or not target.Parent or not isVisibleThroughAncestors(target) then return nil end
+	if not activeRoot or not gui or not gui.Enabled or not target:IsA("GuiObject") or not target.Parent or not target:IsDescendantOf(gui) or not isVisibleThroughAncestors(target) then return nil end
 	local size = target.AbsoluteSize
 	if size.X <= 0 or size.Y <= 0 then return nil end
 	local origin = activeRoot.AbsolutePosition
@@ -105,6 +111,7 @@ local function resolveTargets(): {X: number, Y: number, W: number, H: number}?
 			candidate = if ok then result else nil
 		end
 		if typeof(candidate) == "Instance" and candidate:IsA("GuiObject") then
+			failedPath = candidate:GetFullName()
 			local rect = rectForTarget(candidate)
 			if rect then
 				if not union then
@@ -178,17 +185,17 @@ local function arrangeDim(hole: {X: number, Y: number, W: number, H: number}?)
 	end
 	if pointer then
 		pointer.Visible = settings.Pointer == true
-		local topSpace = top
-		local bottomSpace = height - bottom
-		local leftSpace = left
-		local rightSpace = width - right
-		local best = math.max(topSpace, bottomSpace, leftSpace, rightSpace)
-		local x = (left + right) * 0.5
-		local y = (top + bottom) * 0.5
-		if best == topSpace then y = math.max(18, top - 24)
-		elseif best == bottomSpace then y = math.min(height - 18, bottom + 24)
-		elseif best == leftSpace then x = math.max(18, left - 24)
-		else x = math.min(width - 18, right + 24) end
+		local markerRect: {X: number, Y: number, W: number, H: number}? = nil
+		if type(markerTarget) == "function" then local ok, result = pcall(markerTarget); if ok and typeof(result) == "Instance" and result:IsA("GuiObject") then markerRect = rectForTarget(result) end end
+		local x: number
+		local y: number
+		if markerRect then
+			x = math.clamp(markerRect.X + markerRect.W * 0.5, left, right)
+			y = math.clamp(markerRect.Y, top, bottom)
+		else
+			x = (left + right) * 0.5
+			y = math.clamp(top, top, bottom)
+		end
 		pointerBase = Vector2.new(x, y)
 		pointer.Position = UDim2.fromOffset(x, y)
 	end
@@ -226,40 +233,47 @@ local function configure(opts: {[string]: any}?)
 	}
 end
 
-local function hidePendingTarget()
-	showing = false
-	waitExpired = true
-	disconnectRender()
-	currentHole = nil
-	if root then root.Visible = false end
-	for _, frame in ipairs(dimFrames) do
-		frame.Visible = false
-		frame.Active = false
-		setInteractable(frame, false)
-	end
-	if holeSink then
-		holeSink.Visible = false
-		holeSink.Active = false
-		setInteractable(holeSink, false)
-	end
-end
-
 local function renderStep(dt: number, activeToken: number)
 	if not showing or activeToken ~= token or not root or not root.Parent then return end
 	local hole = if #targets == 0 then nil else resolveTargets()
+	if waitExpired then
+		currentHole = nil; arrangeDim(nil)
+		for _, frame in ipairs(dimFrames) do frame.Visible = true; frame.Active = settings.Block == true; frame.BackgroundTransparency = settings.Dim; frame.BackgroundColor3 = settings.DimColor end
+		if ring then ring.Visible = false end; if pointer then pointer.Visible = false end
+		if holeSink then holeSink.Visible = false; holeSink.Active = false end
+		setBlocking(settings.Block == true, settings.Interactive ~= false)
+		return
+	end
 	if #targets > 0 and not hole then
-		if not waitExpired and os.clock() - lastResolvedAt <= settings.WaitTarget then
-			for _, frame in ipairs(dimFrames) do frame.Visible = false; frame.Active = false end
-			if ring then ring.Visible = false end
-			if pointer then pointer.Visible = false end
-			if holeSink then holeSink.Visible = false; holeSink.Active = false end
-			return
+		currentHole = nil
+		arrangeDim(nil)
+		for _, frame in ipairs(dimFrames) do frame.Visible = true; frame.Active = settings.Block == true; frame.BackgroundTransparency = settings.Dim; frame.BackgroundColor3 = settings.DimColor end
+		if ring then ring.Visible = false end
+		if pointer then pointer.Visible = false end
+		if holeSink then holeSink.Visible = false; holeSink.Active = false end
+		setBlocking(settings.Block == true, settings.Interactive ~= false)
+		if os.clock() - lastResolvedAt > settings.WaitTarget and not timeoutWarned then
+			waitExpired = true; timeoutWarned = true
+			if Config.Debug.Tutorial == true then warn(string.format("%s: [Tutorial] step %s spotlight target unresolved token=%d path=%s; keeping full dim", Config.Game.DisplayName, stepName, activeToken, failedPath)) end
+			if timeoutCallback then pcall(timeoutCallback) end
 		end
-		hidePendingTarget()
 		return
 	end
 	if #targets > 0 then
 		waitExpired = false
+		if not debugResolved and Config.Debug.Tutorial == true then
+			debugResolved = true
+			for _, entry in ipairs(targets) do
+				local candidate: any = entry; if type(candidate) == "function" then local ok, value = pcall(candidate); candidate = if ok then value else nil end
+				if typeof(candidate) == "Instance" and candidate:IsA("GuiObject") then local r = rectForTarget(candidate); if r then print(string.format("%s: [Tutorial] step %s target %s rect=(%.1f,%.1f,%.1f,%.1f)", Config.Game.DisplayName, stepName, candidate:GetFullName(), r.X, r.Y, r.W, r.H)) end end
+			end
+			if markerTarget then
+				local ok, marker = pcall(markerTarget)
+				local markerRect = if ok and typeof(marker) == "Instance" and marker:IsA("GuiObject") then rectForTarget(marker) else nil
+				if markerRect then print(string.format("%s: [Tutorial] step %s marker %s rect=(%.1f,%.1f,%.1f,%.1f) fallback=none", Config.Game.DisplayName, stepName, marker:GetFullName(), markerRect.X, markerRect.Y, markerRect.W, markerRect.H))
+				else print(string.format("%s: [Tutorial] step %s marker unresolved fallback=top-of-hole", Config.Game.DisplayName, stepName)) end
+			elseif settings.Pointer == true then print(string.format("%s: [Tutorial] step %s pointer fallback=top-of-hole", Config.Game.DisplayName, stepName)) end
+		end
 		if Config.UI.Enabled ~= true or Config.UI.ReducedMotion == true or settings.Instant == true or settings.FadeTime <= 0 then
 			currentDimTransparency = settings.Dim
 		else
@@ -386,18 +400,29 @@ end
 
 function TutorialSpotlight.Show(targetList: {any}, opts: {[string]: any}?)
 	if not root or not root.Parent then return end
-	local previousHole = currentHole
 	token += 1
+	targets = {}
+	currentHole = nil
+	if ring then ring.Visible = false end
+	if pointer then pointer.Visible = false end
+	if holeSink then holeSink.Visible = false; holeSink.Active = false end
 	cancelTweens()
 	disconnectRender()
 	configure(opts)
+	markerTarget = if opts and type(opts.marker) == "function" then opts.marker else nil
+	timeoutCallback = if opts and type(opts.onTargetTimeout) == "function" then opts.onTargetTimeout else nil
+	stepName = if opts and type(opts.stepId) == "string" then opts.stepId else "?"
+	timeoutWarned = false
+	debugResolved = false
+	failedPath = if opts and type(opts.targetPath) == "string" then opts.targetPath else "<unresolved>"
+	if ring then local corner = ring:FindFirstChildOfClass("UICorner"); if corner then corner.CornerRadius = UDim.new(0, settings.RingCorner) end end
 	targets = if type(targetList) == "table" then table.clone(targetList) else {}
 	local animateSpotlight = Config.UI.Enabled == true and Config.UI.ReducedMotion ~= true and settings.Instant ~= true and settings.FadeTime > 0
 	currentDimTransparency = if animateSpotlight then 1 else settings.Dim
 	showing = true
 	waitExpired = false
 	lastResolvedAt = os.clock()
-	currentHole = if previousHole and settings.Instant ~= true then previousHole else nil
+	currentHole = nil
 	pointerClock = 0
 	root.Visible = true
 	for _, frame in ipairs(dimFrames) do
@@ -442,7 +467,9 @@ function TutorialSpotlight.Show(targetList: {any}, opts: {[string]: any}?)
 			arrangeDim(currentHole)
 			setBlocking(settings.Block == true, settings.Interactive ~= false)
 		else
-			setBlocking(false, true)
+			arrangeDim(nil)
+			for _, frame in ipairs(dimFrames) do frame.Visible = true; frame.BackgroundTransparency = settings.Dim; frame.BackgroundColor3 = settings.DimColor end
+			setBlocking(settings.Block == true, settings.Interactive ~= false)
 		end
 	end
 
@@ -558,6 +585,8 @@ function TutorialSpotlight.Destroy()
 	currentHole = nil
 	targets = {}
 	settings = {}
+	markerTarget = nil
+	timeoutCallback = nil
 end
 
 return TutorialSpotlight
