@@ -95,7 +95,8 @@ local function playInternal(name: string, opts: {[string]: any}?, hoverObject: G
 	poolIndices[name] = index
 	local sound = pool[index]
 	if sound.IsPlaying then sound:Stop() end
-	sound.SoundId = id
+	local idOk = pcall(function() sound.SoundId = id end)
+	if not idOk then return false end
 	local volume = if opts and type(opts.Volume) == "number" then opts.Volume else tonumber(config.Volume) or 1
 	local speed = if opts and type(opts.Speed) == "number" then opts.Speed else tonumber(config.Speed) or 1
 	local jitter = math.max(0, tonumber(config.SpeedJitter) or 0)
@@ -135,8 +136,8 @@ function SoundController.Init(_gui: ScreenGui)
 			getPool(name)
 		end
 	end
-	preloadStarted = false
-	SoundController.Preload()
+	local preloadOk, preloadFailure = pcall(SoundController.Preload)
+	if not preloadOk then warn(string.format("%s: SoundController.Preload failed: %s", Config.Game.DisplayName, tostring(preloadFailure))) end
 end
 
 function SoundController.Play(name: string, opts: {[string]: any}?)
@@ -167,18 +168,23 @@ function SoundController.Preload()
 	preloadStarted = true
 	task.spawn(function()
 		local preloadSounds: {Sound} = {}
-		for name in pairs(Config.Sounds) do
-			if name ~= "Enabled" and name ~= "MasterVolume" and name ~= "Debug" then
+		for name, raw in pairs(Config.Sounds) do
+			if name ~= "Enabled" and name ~= "MasterVolume" and name ~= "Debug" and (type(raw) == "string" or type(raw) == "table") then
 				local config = soundConfig(name)
-				local id = soundId(config.Id)
-				if id then
-					local temporary = Instance.new("Sound")
-					temporary.Name = string.format("GuessTheRule_Preload_%s", name)
-					temporary.SoundId = id
-				temporary.Parent = SoundService
-				table.insert(preloadSounds, temporary)
-				else
-					reportMissing(name)
+				local rawId = config.Id
+				if type(rawId) == "string" and rawId ~= "" then
+					local id = soundId(rawId)
+					if id then
+						local temporary = Instance.new("Sound")
+					local nameOk = pcall(function() temporary.Name = string.format("GuessTheRule_Preload_%s", name) end)
+					local idOk = pcall(function() temporary.SoundId = id end)
+					local parentOk = pcall(function() temporary.Parent = SoundService end)
+					if nameOk and idOk and parentOk then
+						table.insert(preloadSounds, temporary)
+					else
+						temporary:Destroy()
+					end
+					end
 				end
 			end
 		end

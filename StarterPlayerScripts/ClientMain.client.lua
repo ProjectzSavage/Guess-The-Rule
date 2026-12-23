@@ -46,6 +46,7 @@ local controllers = {
 	CardView = loadController("CardView"),
 	CameraController = loadController("CameraController"),
 	SoundController = loadController("SoundController"),
+	MusicController = loadController("MusicController"),
 	PadUI = loadController("PadUI"),
 	RoundUI = loadController("RoundUI"),
 	RevealUI = loadController("RevealUI"),
@@ -95,6 +96,14 @@ if SoundController then
 		warn(string.format("%s: SoundController.Init failed: %s", displayName, tostring(failure)))
 		controllers.SoundController = nil
 		SoundController = nil
+	end
+end
+local MusicController = controllers.MusicController
+if MusicController then
+	local ok, failure = pcall(MusicController.Init)
+	if not ok then
+		warn(string.format("%s: MusicController.Init failed: %s", displayName, tostring(failure)))
+		controllers.MusicController = nil
 	end
 end
 if UIAnimator and SoundController and type(UIAnimator.SetSoundController) == "function" then

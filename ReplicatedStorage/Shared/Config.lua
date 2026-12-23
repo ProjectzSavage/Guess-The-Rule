@@ -408,6 +408,16 @@ Config.Sounds = {
 	Whoosh = { Id = "", Volume = 0.55, Speed = 1, SpeedJitter = 0.05, Cooldown = 0.08 },
 }
 
+Config.Music = {
+	Enabled = true,
+	Volume = 0.4,
+	GapBetween = 0.5,
+	LoadTimeout = 8,
+	Debug = false,
+	-- Tracks accept numeric IDs, digits-only strings, or full rbxassetid:// IDs.
+	Tracks = {},
+}
+
 Config.RemoteFolderName = "RemoteFolder"
 
 Config.RemoteList = {
