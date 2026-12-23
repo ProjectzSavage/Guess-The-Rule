@@ -1,4 +1,5 @@
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local RunService = game:GetService("RunService")
 
 local Shared = ReplicatedStorage:WaitForChild("Shared")
 local Config = require(Shared:WaitForChild("Config"))
@@ -233,7 +234,9 @@ function UIController.StopTimer(label: Instance?)
 		if state then
 			state.Token += 1
 			activeTimers[label] = nil
+			if state.CountdownKey and Config.Debug.Countdown == true then print(string.format("%s countdown key=%s stopped", Config.Game.DisplayName, tostring(state.CountdownKey))) end
 		end
+		if uiAnimator and type(uiAnimator.PopSettle) == "function" then uiAnimator.PopSettle(label) end
 		if uiAnimator and type(uiAnimator.Cancel) == "function" then uiAnimator.Cancel(label) end
 		if uiAnimator and type(uiAnimator.RestoreDesign) == "function" then uiAnimator.RestoreDesign(label) end
 		return
@@ -241,6 +244,7 @@ function UIController.StopTimer(label: Instance?)
 	for activeLabel, state in pairs(activeTimers) do
 		state.Token += 1
 		activeTimers[activeLabel] = nil
+		if uiAnimator and type(uiAnimator.PopSettle) == "function" then uiAnimator.PopSettle(activeLabel) end
 		if uiAnimator and type(uiAnimator.Cancel) == "function" then uiAnimator.Cancel(activeLabel) end
 		if uiAnimator and type(uiAnimator.RestoreDesign) == "function" then uiAnimator.RestoreDesign(activeLabel) end
 	end
@@ -248,51 +252,76 @@ function UIController.StopTimer(label: Instance?)
 end
 
 function UIController.StartTimer(label: Instance, endsAt: number, opts: {[string]: any}?)
-	if not label or not label.Parent or not (label:IsA("TextLabel") or label:IsA("TextButton") or label:IsA("TextBox")) then
-		return
-	end
+	if not label or not label.Parent or not (label:IsA("TextLabel") or label:IsA("TextButton") or label:IsA("TextBox")) then return end
 	if type(endsAt) ~= "number" or endsAt ~= endsAt then return end
 	UIController.StopTimer(label)
 	timerToken += 1
-	local state = { Token = timerToken }
+	local options = opts or {}
+	local state = { Token = timerToken, Completed = false, CountdownKey = options.countdownKey }
 	activeTimers[label] = state
 	local token = state.Token
-	local pulseOptions = opts or {}
-	local formatter = if type(pulseOptions.Format) == "function" then pulseOptions.Format else function(second: number): string return tostring(second) end
+	local formatter = if type(options.Format) == "function" then options.Format else function(second: number): string return tostring(second) end
+	local countdownKey = options.countdownKey
+	local countdownEnabled = type(countdownKey) == "string" and countdownKey ~= "" and Config.UI.Enabled == true
+	local countdownConfig = Config.Countdown or {}
+	local fromSeconds = math.max(1, tonumber(countdownConfig.FromSeconds) or 5)
+	local popConfig = Config.UI.CountdownPop or {}
 	label.Visible = true
-	local initialRemaining = math.max(0, endsAt - workspace:GetServerTimeNow())
-	local initialSecond = math.ceil(initialRemaining)
-	local formatOk, initialText = pcall(formatter, initialSecond)
-	label.Text = if formatOk and type(initialText) == "string" then initialText else tostring(initialSecond)
 	task.spawn(function()
 		local lastSecond: number? = nil
+		if options.SkipInitialCountdown == true and countdownEnabled then
+			local currentSecond = math.ceil(math.max(0, endsAt - workspace:GetServerTimeNow()))
+			lastSecond = currentSecond
+			local ok, text = pcall(formatter, currentSecond)
+			pcall(function() label.Text = if ok and type(text) == "string" then text else tostring(currentSecond) end)
+		end
 		local lastPulseSecond: number? = nil
+		local playedGo = false
 		while activeTimers[label] == state and state.Token == token and label.Parent do
 			local remaining = math.max(0, endsAt - workspace:GetServerTimeNow())
 			local second = math.ceil(remaining)
 			if lastSecond ~= nil then second = math.min(lastSecond, second) end
 			if second ~= lastSecond then
+				local previous = lastSecond
 				lastSecond = second
+				if countdownEnabled and previous ~= nil and uiAnimator and type(uiAnimator.PopSettle) == "function" then uiAnimator.PopSettle(label) end
 				local formatSuccess, formatted = pcall(formatter, second)
-				label.Text = if formatSuccess and type(formatted) == "string" then formatted else tostring(second)
-				if type(pulseOptions.OnTick) == "function" then
-					local tickOk, tickFailure = pcall(pulseOptions.OnTick, second)
-					if not tickOk then warn(string.format("%s: timer tick callback failed: %s", Config.Game.DisplayName, tostring(tickFailure))) end
+				pcall(function() label.Text = if formatSuccess and type(formatted) == "string" then formatted else tostring(second) end)
+				if type(options.OnTick) == "function" then
+					local ok, failure = pcall(options.OnTick, second)
+					if not ok then warn(string.format("%s: timer tick callback failed: %s", Config.Game.DisplayName, tostring(failure))) end
+				end
+				if countdownEnabled and second > 0 and second <= fromSeconds then
+					if soundController and type(soundController.PlayCountdown) == "function" then soundController.PlayCountdown(second) end
+					if uiAnimator and type(uiAnimator.PopNumber) == "function" and popConfig.Enabled == true then uiAnimator.PopNumber(label, second) end
+					if Config.Debug.Countdown == true then print(string.format("%s countdown key=%s second=%d endsAt=%.3f", Config.Game.DisplayName, countdownKey, second, endsAt)) end
+				elseif countdownEnabled and second == 0 and previous ~= 0 and countdownConfig.GoOnZero == true and not playedGo then
+					playedGo = true
+					if uiAnimator and type(uiAnimator.PopSettle) == "function" then uiAnimator.PopSettle(label) end
+					if soundController and type(soundController.PlayCountdown) == "function" then soundController.PlayCountdown("GO") end
+					if Config.Debug.Countdown == true then print(string.format("%s countdown key=%s GO endsAt=%.3f", Config.Game.DisplayName, countdownKey, endsAt)) end
+				elseif countdownEnabled and previous ~= nil and uiAnimator and type(uiAnimator.PopSettle) == "function" then
+					uiAnimator.PopSettle(label)
 				end
 				local pulseConfig = Config.UI.TimerPulse
-				if pulseOptions.Pulse == true and pulseConfig and pulseConfig.Enabled == true
+				if not countdownEnabled and options.Pulse == true and pulseConfig and pulseConfig.Enabled == true
 					and second > 0 and second <= pulseConfig.LastSeconds and second ~= lastPulseSecond then
 					lastPulseSecond = second
 					if uiAnimator and type(uiAnimator.Pulse) == "function" then uiAnimator.Pulse(label) end
 				end
 			end
 			if remaining <= 0 then break end
-			local untilNextSecond = remaining - math.max(0, second - 1)
-			task.wait(math.max(0.025, math.min(remaining, untilNextSecond)))
+			if countdownEnabled and second > 0 and second <= fromSeconds then
+				RunService.Heartbeat:Wait()
+			else
+				local untilNextSecond = remaining - math.max(0, second - 1)
+				task.wait(math.max(0.025, math.min(remaining, untilNextSecond)))
+			end
 		end
 		if activeTimers[label] ~= state or state.Token ~= token or not label.Parent or state.Completed then return end
 		state.Completed = true
-		local callback = pulseOptions.OnDone
+		if uiAnimator and type(uiAnimator.PopSettle) == "function" then uiAnimator.PopSettle(label) end
+		local callback = options.OnDone
 		if type(callback) == "function" then callback() end
 	end)
 end
@@ -522,7 +551,7 @@ function UIController.OnRoundReveal(payload: {[string]: any})
 	if type(payload.endsAt) == "number" then
 		local label = findNamed(gui, { "TimerLabel", "MatchTimer", "CountdownLabel" })
 		if label and label:IsA("GuiObject") then label.Visible = true end
-		UIController.StartTimer(label, payload.endsAt, { Pulse = false })
+		UIController.StartTimer(label, payload.endsAt, { Pulse = false, countdownKey = "Reveal" })
 	end
 end
 

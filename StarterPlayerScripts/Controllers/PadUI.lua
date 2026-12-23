@@ -199,6 +199,7 @@ end
 
 local function stopCountdown()
 	countdownToken += 1
+	if uiController and type(uiController.StopTimer) == "function" and countdownTextTarget then uiController.StopTimer(countdownTextTarget) end
 	if countdownTextTarget and countdownBaseText then
 		writeCountdownText(countdownTextTarget, countdownBaseText)
 	end
@@ -212,29 +213,16 @@ local function startCountdown(endsAt: number)
 	if activeCountdownEndsAt == endsAt then return end
 	stopCountdown()
 	activeCountdownEndsAt = endsAt
-	local token = countdownToken
 	local numberLabel = findPadNamed({ "PadCountdownLabel" })
 	local statusLabel = findPadNamed({ "PadStatusLabel", "PadStatusText", "StatusLabel" })
 	local useNumberLabel = isTextObject(numberLabel)
 	countdownTextTarget = if useNumberLabel then numberLabel else statusLabel
 	countdownBaseText = if countdownTextTarget and isTextObject(countdownTextTarget) then (countdownTextTarget :: any).Text else ""
 	countdownUsesStatusSuffix = not useNumberLabel
-
-	task.spawn(function()
-		local lastSecond: number? = nil
-		while token == countdownToken and not matchActive do
-			local remaining = math.max(0, endsAt - workspace:GetServerTimeNow())
-			local second = math.ceil(remaining)
-			if second ~= lastSecond then
-				lastSecond = second
-				local baseText = countdownBaseText or ""
-				local updatedText = if countdownUsesStatusSuffix then countdownTextFor(baseText, second) else tostring(second)
-				writeCountdownText(countdownTextTarget, updatedText)
-			end
-			if remaining <= 0 then break end
-			task.wait(math.min(Config.UI.Stagger.MobileStep, remaining))
-		end
-	end)
+	if uiController and type(uiController.StartTimer) == "function" and countdownTextTarget then
+		local formatter = if countdownUsesStatusSuffix then function(seconds: number): string return countdownTextFor(countdownBaseText or "", seconds) end else function(seconds: number): string return tostring(seconds) end
+		uiController.StartTimer(countdownTextTarget, endsAt, { countdownKey = "PadHUD", Pulse = false, Format = formatter })
+	end
 end
 
 local function hidePadViews()

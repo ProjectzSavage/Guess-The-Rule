@@ -1698,6 +1698,7 @@ local function runIntroAndPick(introEndsAt: number, pickEndsAt: number, token: n
 	if timerLabel then trackAnimation(timerLabel) end
 	if uiController and type(uiController.StartTimer) == "function" then
 		uiController.StartTimer(timerLabel, introEndsAt, {
+			countdownKey = "Intro",
 			Pulse = false,
 			OnDone = function()
 				if token ~= roundToken then return end
@@ -1715,6 +1716,7 @@ local function runIntroAndPick(introEndsAt: number, pickEndsAt: number, token: n
 					return
 				end
 				uiController.StartTimer(timerLabel, pickEndsAt, {
+					countdownKey = "Pick",
 					Pulse = true,
 					OnDone = function() finishPickPhase(token) end,
 				})
@@ -2237,7 +2239,7 @@ function RoundUI.OnRuleOptions(payload: {[string]: any})
 	elseif type(payload.endsAt) == "number" and uiController and type(uiController.StartTimer) == "function" then
 		local timerLabel = findNamed(gui, { "TimerLabel", "MatchTimer", "CountdownLabel" })
 		if timerLabel then trackAnimation(timerLabel) end
-		uiController.StartTimer(timerLabel, payload.endsAt, { Pulse = true })
+		uiController.StartTimer(timerLabel, payload.endsAt, { Pulse = true, countdownKey = "Rule" })
 	end
 end
 

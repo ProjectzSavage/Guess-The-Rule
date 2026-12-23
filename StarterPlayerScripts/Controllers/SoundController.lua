@@ -145,6 +145,20 @@ function SoundController.Play(name: string, opts: {[string]: any}?)
 	return playInternal(name, opts, nil)
 end
 
+function SoundController.PlayCountdown(value: any): boolean
+	local name: string
+	if value == "GO" or value == 0 then
+		name = "CountGo"
+		if not soundId(soundConfig(name).Id) then return false end
+	elseif type(value) == "number" and value >= 1 and value <= 5 then
+		name = "Count" .. tostring(math.floor(value))
+		if not soundId(soundConfig(name).Id) then name = "Tick" end
+	else
+		return false
+	end
+	return playInternal(name, nil, nil)
+end
+
 function SoundController.PlayHover(guiObject: GuiObject)
 	if not guiObject then return false end
 	local name, enabled = soundNameForObject("SoundHover", "Hover", guiObject)

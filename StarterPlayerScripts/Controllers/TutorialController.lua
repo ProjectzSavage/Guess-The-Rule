@@ -1449,6 +1449,7 @@ end
 
 local function onCancelPrompt()
 	if not active or not promptActive or currentState ~= "Prompt" then return end
+	if uiController and type(uiController.StopTimer) == "function" and titleLabel then uiController.StopTimer(titleLabel) end
 	currentState = "PromptConfirm"
 	setButtonEnabled(cancelButton, false)
 	if questionLabel then questionLabel.Text = Config.Tutorial.Text.ConfirmQuestion end
@@ -1465,6 +1466,19 @@ local function onConfirmNo()
 	if context == "Prompt" and currentState == "PromptConfirm" then
 		currentState = "Prompt"
 		setButtonEnabled(cancelButton, true)
+		if promptEndsAt then
+			local remaining = math.max(0, promptEndsAt - Workspace:GetServerTimeNow())
+			if remaining <= 0 then
+				finishPromptCountdown(flowToken)
+			elseif uiController and type(uiController.StartTimer) == "function" and titleLabel then
+				uiController.StartTimer(titleLabel, promptEndsAt, {
+					countdownKey = "TutorialJoin",
+					SkipInitialCountdown = true,
+					Format = function(seconds: number): string return string.gsub(Config.Tutorial.Text.JoinTitle, "{s}", tostring(math.max(0, seconds))) end,
+					OnDone = function() finishPromptCountdown(flowToken) end,
+				})
+			end
+		end
 	elseif context == "Tutorial" and currentState == "Running" and coachFrame then
 		coachFrame.Visible = true
 	end
@@ -1477,6 +1491,7 @@ local function onConfirmYes()
 	local tokenAtConfirm = confirmStepToken
 	confirmStepToken = nil
 	if context == "Prompt" and currentState ~= "PromptConfirm" then return end
+	if context == "Prompt" and uiController and type(uiController.StopTimer) == "function" and titleLabel then uiController.StopTimer(titleLabel) end
 	if context == "Tutorial" and (currentState ~= "Running" or tokenAtConfirm ~= stepToken) then return end
 	if context == "Tutorial" then
 		goToStep(if tutorialData then #tutorialData.Coach.Steps + 1 else coachIndex + 1, tokenAtConfirm, "skipped")
@@ -1676,8 +1691,18 @@ local function startPrompt()
 	promptEndsAt = endsAt
 	animateProgressCountdown(duration)
 	beginPreparation()
-	promptTick(endsAt, token)
-	schedule(duration, token, function() finishPromptCountdown(token) end)
+	if uiController and type(uiController.StartTimer) == "function" and titleLabel then
+		uiController.StartTimer(titleLabel, endsAt, {
+			countdownKey = "TutorialJoin",
+			Format = function(seconds: number): string
+				return string.gsub(Config.Tutorial.Text.JoinTitle, "{s}", tostring(math.max(0, seconds)))
+			end,
+			OnDone = function() finishPromptCountdown(token) end,
+		})
+	else
+		promptTick(endsAt, token)
+		schedule(duration, token, function() finishPromptCountdown(token) end)
+	end
 end
 
 beginGrow = function(token: number)

@@ -69,6 +69,16 @@ Config.UI = {
 		Enabled = true,
 		LastSeconds = 5,
 	},
+	CountdownPop = {
+		Enabled = true,
+		FromSeconds = 5,
+		Scale = 1.5,
+		GrowTime = 0.15,
+		SettleTime = 0.25,
+		GrowEasing = "Quad",
+		SettleEasing = "Back",
+		UrgentColor = true,
+	},
 	Colors = {
 		Text = Color3.new(1, 1, 1),
 		Urgent = Color3.fromRGB(255, 95, 95),
@@ -347,6 +357,12 @@ Config.Debug = {
 	CardFocus = false,
 	GuiHit = false,
 	Tutorial = false,
+	Countdown = false,
+}
+
+Config.Countdown = {
+	FromSeconds = 5,
+	GoOnZero = true,
 }
 
 --[[
@@ -397,6 +413,12 @@ Config.Sounds = {
 	Back = { Id = "", Volume = 0.45, Speed = 1, SpeedJitter = 0.03, Cooldown = 0.08 },
 	Lock = { Id = "", Volume = 0.6, Speed = 1, SpeedJitter = 0.03, Cooldown = 0.08 },
 	Tick = { Id = "", Volume = 0.3, Speed = 1, SpeedJitter = 0.02, Cooldown = 0.05 },
+	Count5 = { Id = "", Volume = 1, Speed = 1, SpeedJitter = 0, Cooldown = 0 },
+	Count4 = { Id = "", Volume = 1, Speed = 1, SpeedJitter = 0, Cooldown = 0 },
+	Count3 = { Id = "", Volume = 1, Speed = 1, SpeedJitter = 0, Cooldown = 0 },
+	Count2 = { Id = "", Volume = 1, Speed = 1, SpeedJitter = 0, Cooldown = 0 },
+	Count1 = { Id = "", Volume = 1, Speed = 1, SpeedJitter = 0, Cooldown = 0 },
+	CountGo = { Id = "", Volume = 1, Speed = 1, SpeedJitter = 0, Cooldown = 0 },
 	Correct = { Id = "", Volume = 0.65, Speed = 1, SpeedJitter = 0.03, Cooldown = 0.08 },
 	Wrong = { Id = "", Volume = 0.55, Speed = 1, SpeedJitter = 0.03, Cooldown = 0.08 },
 	Legendary = { Id = "", Volume = 0.8, Speed = 1, SpeedJitter = 0.04, Cooldown = 0.08 },

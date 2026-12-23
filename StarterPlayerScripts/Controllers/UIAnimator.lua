@@ -54,6 +54,7 @@ local objectStates: {[Instance]: ObjectState} = setmetatable({}, { __mode = "k" 
 local screenStates: {[GuiObject]: ScreenState} = setmetatable({}, { __mode = "k" })
 local buttonBindings: {[GuiButton]: ButtonBinding} = setmetatable({}, { __mode = "k" })
 local scaleSnapshots: {[GuiObject]: any} = setmetatable({}, { __mode = "k" })
+local popStates: {[GuiObject]: {Token: number, Tweens: {Tween}, Scale: UIScale, BaseScale: number, BasePosition: UDim2}} = setmetatable({}, { __mode = "k" })
 local autoBindConnection: RBXScriptConnection? = nil
 local autoBindRootDestroying: RBXScriptConnection? = nil
 local mouseAvailable = false
@@ -862,6 +863,63 @@ function UIAnimator.AutoBind(root: Instance)
 	end)
 end
 
+function UIAnimator.PopSettle(object: Instance)
+	if not object or not object:IsA("GuiObject") then return end
+	local state = popStates[object]
+	if not state then return end
+	state.Token += 1
+	for _, tween in ipairs(state.Tweens) do tween:Cancel() end
+	table.clear(state.Tweens)
+	if object.Parent then
+		setProperty(state.Scale, "Scale", state.BaseScale)
+		setProperty(object, "Position", state.BasePosition)
+	end
+	popStates[object] = nil
+end
+
+function UIAnimator.PopGrow(object: Instance)
+	if not object or not object:IsA("GuiObject") or reducedMotion() then return end
+	local config = Config.UI.CountdownPop or {}
+	if config.Enabled ~= true then return end
+	UIAnimator.PopSettle(object)
+	local scale = getOrCreateScale(object, "CountPopScale")
+	local baseScale = tonumber(scale:GetAttribute("BaseScale")) or scale.Scale
+	pcall(function() scale:SetAttribute("BaseScale", baseScale) end)
+	local basePosition = object:GetAttribute("BasePosition")
+	if typeof(basePosition) ~= "UDim2" then basePosition = object.Position; pcall(function() object:SetAttribute("BasePosition", basePosition) end) end
+	local state = { Token = 1, Tweens = {}, Scale = scale, BaseScale = baseScale, BasePosition = basePosition }
+	popStates[object] = state
+	local token = state.Token
+	local peak = baseScale * math.max(1, tonumber(config.Scale) or 1.5)
+	local growTime = math.max(0, tonumber(config.GrowTime) or 0.15)
+	local style = Enum.EasingStyle[tostring(config.GrowEasing or "Quad")] or Enum.EasingStyle.Quad
+	local centerOffset = (object.AnchorPoint - Vector2.new(0.5, 0.5)) * object.AbsoluteSize * (peak - baseScale)
+	local growPosition = UDim2.new(basePosition.X.Scale, basePosition.X.Offset - centerOffset.X, basePosition.Y.Scale, basePosition.Y.Offset - centerOffset.Y)
+	local tween = TweenService:Create(scale, tweenInfo(growTime, style, Enum.EasingDirection.Out), { Scale = peak })
+	local posTween = TweenService:Create(object, tweenInfo(growTime, style, Enum.EasingDirection.Out), { Position = growPosition })
+	table.insert(state.Tweens, tween); table.insert(state.Tweens, posTween)
+	tween.Completed:Once(function(playback)
+		if playback ~= Enum.PlaybackState.Completed or popStates[object] ~= state or state.Token ~= token or not object.Parent then return end
+		local settleStyle = Enum.EasingStyle[tostring(config.SettleEasing or "Back")] or Enum.EasingStyle.Back
+		local settleTime = math.max(0, tonumber(config.SettleTime) or 0.25)
+		local settle = TweenService:Create(scale, tweenInfo(settleTime, settleStyle, Enum.EasingDirection.Out), { Scale = baseScale })
+		local settlePosition = TweenService:Create(object, tweenInfo(settleTime, settleStyle, Enum.EasingDirection.Out), { Position = basePosition })
+		table.insert(state.Tweens, settle); table.insert(state.Tweens, settlePosition)
+		settle.Completed:Once(function()
+			if popStates[object] == state and state.Token == token then popStates[object] = nil end
+		end)
+		settle:Play(); settlePosition:Play()
+	end)
+	tween:Play(); posTween:Play()
+end
+
+function UIAnimator.PopNumber(object: Instance, numberValue: number?)
+	if not object or not object:IsA("GuiObject") or reducedMotion() then return end
+	local config = Config.UI.CountdownPop or {}
+	if config.Enabled ~= true then return end
+	UIAnimator.PopGrow(object)
+end
+
 function UIAnimator.Pulse(object: Instance)
 	if not object:IsA("GuiObject") or reducedMotion() then
 		return
@@ -1278,6 +1336,7 @@ function UIAnimator.FadeText(label: Instance, newText: string)
 end
 
 function UIAnimator.Clear(object: Instance)
+	if object:IsA("GuiObject") then UIAnimator.PopSettle(object) end
 	local state = objectStates[object]
 	if state then
 		state.Token += 1
@@ -1317,6 +1376,7 @@ function UIAnimator.Clear(object: Instance)
 end
 
 function UIAnimator.ClearAll()
+	for object in pairs(popStates) do UIAnimator.PopSettle(object) end
 	for object in pairs(objectStates) do
 		UIAnimator.Clear(object)
 	end
