@@ -1,0 +1,395 @@
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+
+local Shared = ReplicatedStorage:WaitForChild("Shared")
+local Config = require(Shared:WaitForChild("Config"))
+local NOOP_ANIMATION: (...any) -> any = function(...: any): any
+	return nil
+end
+local UIAnimator: any = setmetatable({}, {
+	__index = function(_self: any, _key: string): (...any) -> any
+		return NOOP_ANIMATION
+	end,
+})
+
+local PadUI = {}
+
+local gui: ScreenGui? = nil
+local uiController: any = nil
+local connections: {RBXScriptConnection} = {}
+local botCount = Config.Bots.DefaultBots
+local minBots = Config.Bots.MinBots
+local maxBots = Config.Bots.MaxBots
+local startPending = false
+local matchActive = false
+local countdownToken = 0
+local startPulseToken = 0
+local activeCountdownEndsAt: number? = nil
+local countdownTextTarget: Instance? = nil
+local countdownBaseText: string? = nil
+local countdownUsesStatusSuffix = false
+
+local function findNamed(names: {string}): Instance?
+	if not gui then return nil end
+	for _, name in ipairs(names) do
+		local object = gui:FindFirstChild(name, true)
+		if object then return object end
+	end
+	return nil
+end
+
+local function findPadNamed(names: {string}): Instance?
+	local padRoot = findNamed({ "PadHUD", "Pad", "PadScreen" })
+	if padRoot then
+		for _, name in ipairs(names) do
+			local object = padRoot:FindFirstChild(name, true)
+			if object then return object end
+		end
+	end
+	for _, name in ipairs(names) do
+		if name == "PadStatusLabel" or name == "PadStatusText" or name == "PadCountdownLabel" then
+			local object = findNamed({ name })
+			if object then return object end
+		end
+	end
+	return nil
+end
+
+local function isTextObject(object: Instance?): boolean
+	return object ~= nil and (object:IsA("TextLabel") or object:IsA("TextButton") or object:IsA("TextBox"))
+end
+
+local function setText(names: {string}, text: string, animate: boolean?)
+	local object = findNamed(names)
+	if not isTextObject(object) then return end
+	local textObject = object :: any
+	if textObject.Text == text then return end
+	if animate then
+		UIAnimator.FadeText(object, text)
+	else
+		textObject.Text = text
+	end
+end
+
+local function writeCountdownText(object: Instance?, text: string)
+	if not isTextObject(object) then return end
+	local textObject = object :: any
+	if textObject.Text ~= text then textObject.Text = text end
+end
+
+local function countdownTextFor(baseText: string, seconds: number): string
+	local prefix, _oldNumber, suffix = baseText:match("^(.-)(%d+)(%D*)$")
+	if prefix then
+		return prefix .. tostring(seconds) .. suffix
+	end
+	local separator = if baseText == "" or string.sub(baseText, -1) == " " then "" else " "
+	return baseText .. separator .. tostring(seconds)
+end
+
+local function setVisible(names: {string}, visible: boolean)
+	local object = findNamed(names)
+	if object and object:IsA("GuiObject") then object.Visible = visible end
+end
+
+local function getButton(names: {string}): GuiButton?
+	local object = findNamed(names)
+	return if object and object:IsA("GuiButton") then object else nil
+end
+
+local function setButtonEnabled(button: GuiButton?, enabled: boolean)
+	if not button then return end
+	button.Active = enabled
+	button.AutoButtonColor = enabled
+end
+
+local function showScreen(name: string)
+	if uiController and type(uiController.Show) == "function" then
+		uiController.Show(name)
+	end
+end
+
+local function hideScreen(name: string)
+	if uiController and type(uiController.Hide) == "function" then
+		uiController.Hide(name)
+	else
+		local object = findNamed({ name })
+		if object and object:IsA("GuiObject") then object.Visible = false end
+	end
+end
+
+local function sendLeavePad()
+	if uiController and type(uiController.Send) == "function" then
+		uiController.Send("LeavePad")
+	else
+		warn(string.format("%s: UIController.Send is unavailable for LeavePad", Config.Game.DisplayName))
+	end
+end
+
+local function updateBotLabels(animate: boolean?)
+	setText({ "BotCountLabel", "BotsCount", "SelectedBotCount" }, string.format("Bots: %d", botCount), animate)
+	setText({ "BotSummaryLabel", "BotSummary" }, string.format("YOU + %d BOTS = %d PLAYERS", botCount, botCount + 1), animate)
+end
+
+local function updateBotButtons()
+	local minusButton = getButton({ "BotCountMinus", "BotsMinus", "DecreaseBotsButton" })
+	local plusButton = getButton({ "BotCountPlus", "BotsPlus", "IncreaseBotsButton" })
+	setButtonEnabled(minusButton, true)
+	setButtonEnabled(plusButton, true)
+end
+
+local function setBotCount(value: number, hitButton: GuiButton?)
+	local nextCount = math.clamp(math.floor(value), minBots, maxBots)
+	if nextCount == botCount then
+		if hitButton then UIAnimator.Shake(hitButton) end
+		return
+	end
+	botCount = nextCount
+	updateBotLabels(false)
+	updateBotButtons()
+	local countLabel = findNamed({ "BotCountLabel", "BotsCount", "SelectedBotCount" })
+	local summaryLabel = findNamed({ "BotSummaryLabel", "BotSummary" })
+	if countLabel then UIAnimator.Pulse(countLabel) end
+	if summaryLabel then UIAnimator.Pulse(summaryLabel) end
+end
+
+local function cancelStartPulse()
+	startPulseToken += 1
+	local button = getButton({ "StartButton", "StartBotMatchButton", "StartBotsButton", "BotStartButton" })
+	if button then UIAnimator.Clear(button) end
+end
+
+local function clearBotSetupAnimations()
+	cancelStartPulse()
+	for _, names in ipairs({
+		{ "BotCountLabel", "BotsCount", "SelectedBotCount" },
+		{ "BotSummaryLabel", "BotSummary" },
+		{ "BotCountMinus", "BotsMinus", "DecreaseBotsButton" },
+		{ "BotCountPlus", "BotsPlus", "IncreaseBotsButton" },
+	}) do
+		local object = findNamed(names)
+		if object and object.Parent then UIAnimator.Clear(object) end
+	end
+end
+
+local function effectivelyVisible(object: Instance): boolean
+	local current: Instance? = object
+	while current and current ~= gui do
+		if current:IsA("GuiObject") and not current.Visible then return false end
+		current = current.Parent
+	end
+	return true
+end
+
+local function startIdlePulse(button: GuiButton)
+	startPulseToken += 1
+	local token = startPulseToken
+	if Config.UI.ReducedMotion or Config.UI.Enabled ~= true then return end
+	local interval = Config.UI.PopIn.Time + Config.UI.Stagger.Max
+	local function schedulePulse()
+		task.delay(interval, function()
+			if token ~= startPulseToken or not button.Parent or not effectivelyVisible(button) or not button.Active or startPending or matchActive then
+				return
+			end
+			UIAnimator.Pulse(button)
+			schedulePulse()
+		end)
+	end
+	UIAnimator.Pulse(button)
+	schedulePulse()
+end
+
+local function stopCountdown()
+	countdownToken += 1
+	if countdownTextTarget and countdownBaseText then
+		writeCountdownText(countdownTextTarget, countdownBaseText)
+	end
+	activeCountdownEndsAt = nil
+	countdownTextTarget = nil
+	countdownBaseText = nil
+	countdownUsesStatusSuffix = false
+end
+
+local function startCountdown(endsAt: number)
+	if activeCountdownEndsAt == endsAt then return end
+	stopCountdown()
+	activeCountdownEndsAt = endsAt
+	local token = countdownToken
+	local numberLabel = findPadNamed({ "PadCountdownLabel" })
+	local statusLabel = findPadNamed({ "PadStatusLabel", "PadStatusText", "StatusLabel" })
+	local useNumberLabel = isTextObject(numberLabel)
+	countdownTextTarget = if useNumberLabel then numberLabel else statusLabel
+	countdownBaseText = if countdownTextTarget and isTextObject(countdownTextTarget) then (countdownTextTarget :: any).Text else ""
+	countdownUsesStatusSuffix = not useNumberLabel
+
+	task.spawn(function()
+		local lastSecond: number? = nil
+		while token == countdownToken and not matchActive do
+			local remaining = math.max(0, endsAt - workspace:GetServerTimeNow())
+			local second = math.ceil(remaining)
+			if second ~= lastSecond then
+				lastSecond = second
+				local baseText = countdownBaseText or ""
+				local updatedText = if countdownUsesStatusSuffix then countdownTextFor(baseText, second) else tostring(second)
+				writeCountdownText(countdownTextTarget, updatedText)
+			end
+			if remaining <= 0 then break end
+			task.wait(math.min(Config.UI.Stagger.MobileStep, remaining))
+		end
+	end)
+end
+
+local function hidePadViews()
+	stopCountdown()
+	clearBotSetupAnimations()
+	hideScreen("Pad")
+	hideScreen("BotSetup")
+	if not uiController then
+		setVisible({ "PadHUD", "PadHud", "PadScreen", "BotSetup", "BotSetupScreen" }, false)
+	end
+end
+
+local function bindButton(names: {string}, callback: (GuiButton) -> ())
+	local button = getButton(names)
+	if not button then return end
+	table.insert(connections, button.Activated:Connect(function()
+		callback(button)
+	end))
+end
+
+local function bindControls()
+	bindButton({ "LeavePadButton", "LeaveButton", "LeavePad" }, function()
+		sendLeavePad()
+	end)
+	bindButton({ "CancelButton", "BotSetupCancelButton" }, function()
+		sendLeavePad()
+	end)
+	bindButton({ "BotCountMinus", "BotsMinus", "DecreaseBotsButton" }, function(button)
+		setBotCount(botCount - 1, button)
+	end)
+	bindButton({ "BotCountPlus", "BotsPlus", "IncreaseBotsButton" }, function(button)
+		setBotCount(botCount + 1, button)
+	end)
+
+	local startButton = getButton({ "StartButton", "StartBotMatchButton", "StartBotsButton", "BotStartButton" })
+	if startButton then
+		table.insert(connections, startButton.Activated:Connect(function()
+			if startPending or matchActive then return end
+			if not uiController or type(uiController.Send) ~= "function" then
+				warn(string.format("%s: UIController.Send is unavailable for StartBotMatch", Config.Game.DisplayName))
+				return
+			end
+			startPending = true
+			cancelStartPulse()
+			UIAnimator.Pulse(startButton)
+			startButton:SetAttribute("RequestPending", true)
+			setButtonEnabled(startButton, false)
+			uiController.Send("StartBotMatch", { botCount = botCount })
+		end))
+		startButton:SetAttribute("RequestPending", false)
+	end
+end
+
+function PadUI.SetUIAnimator(animator: any)
+	if type(animator) == "table" then UIAnimator = animator end
+end
+
+function PadUI.SetUIController(controller: any)
+	uiController = controller
+end
+
+function PadUI.Init(screenGui: ScreenGui)
+	for _, connection in ipairs(connections) do connection:Disconnect() end
+	table.clear(connections)
+	gui = screenGui
+	bindControls()
+	hidePadViews()
+end
+
+function PadUI.OnPadStatus(payload: {[string]: any})
+	if type(payload) ~= "table" then return end
+	if matchActive then
+		stopCountdown()
+		hidePadViews()
+		return
+	end
+	if payload.state == "Hidden" then
+		stopCountdown()
+		hidePadViews()
+		showScreen("Lobby")
+		return
+	end
+
+	local botSetupView = findNamed({ "BotSetup", "BotSetupScreen" })
+	local botSetupVisible = botSetupView ~= nil and botSetupView:IsA("GuiObject") and botSetupView.Visible
+	if payload.state == "Waiting" and tonumber(payload.count) == 1 and tonumber(payload.max) == 1 and botSetupVisible then
+		if activeCountdownEndsAt ~= nil then stopCountdown() end
+		return
+	end
+
+	showScreen("Pad")
+	if not uiController then
+		setVisible({ "PadHUD", "PadHud", "PadScreen" }, true)
+		setVisible({ "BotSetup", "BotSetupScreen" }, false)
+	end
+	setVisible({ "LeavePadButton", "LeaveButton", "LeavePad" }, true)
+	setVisible({ "CancelButton", "BotSetupCancelButton" }, true)
+	setText({ "PadCountLabel", "PadCount", "CountLabel" }, string.format("%d/%d players", tonumber(payload.count) or 0, tonumber(payload.max) or 0))
+	if payload.state == "Countdown" and type(payload.endsAt) == "number" then
+		startCountdown(payload.endsAt)
+	elseif activeCountdownEndsAt ~= nil then
+		stopCountdown()
+	end
+end
+
+function PadUI.OnBotSetup(payload: {[string]: any})
+	if type(payload) ~= "table" then return end
+	if payload.show ~= true then
+		startPending = false
+		cancelStartPulse()
+		hideScreen("BotSetup")
+		return
+	end
+	startPending = false
+	if matchActive then return end
+
+	minBots = math.max(1, math.floor(tonumber(payload.minBots) or Config.Bots.MinBots))
+	maxBots = math.max(minBots, math.floor(tonumber(payload.maxBots) or Config.Bots.MaxBots))
+	local serverDefault = tonumber(payload.defaultBots)
+	if not serverDefault then
+		warn(string.format("%s: BotSetup was missing server-provided defaultBots", Config.Game.DisplayName))
+		serverDefault = minBots
+	end
+	botCount = math.clamp(math.floor(serverDefault), minBots, maxBots)
+
+	local startButton = getButton({ "StartButton", "StartBotMatchButton", "StartBotsButton", "BotStartButton" })
+	if startButton then
+		startButton:SetAttribute("RequestPending", false)
+		setButtonEnabled(startButton, true)
+	end
+	updateBotLabels(false)
+	updateBotButtons()
+	showScreen("BotSetup")
+	if not uiController then
+		setVisible({ "PadHUD", "PadHud", "PadScreen" }, false)
+		setVisible({ "BotSetup", "BotSetupScreen" }, true)
+	end
+	if startButton then startIdlePulse(startButton) end
+end
+
+function PadUI.OnMatchStarted(_payload: any?)
+	matchActive = true
+	startPending = false
+	hidePadViews()
+end
+
+function PadUI.OnMatchEnded(_payload: any?)
+	matchActive = false
+	startPending = false
+	hidePadViews()
+	local startButton = getButton({ "StartButton", "StartBotMatchButton", "StartBotsButton", "BotStartButton" })
+	if startButton then
+		startButton:SetAttribute("RequestPending", false)
+		setButtonEnabled(startButton, true)
+	end
+end
+
+return PadUI

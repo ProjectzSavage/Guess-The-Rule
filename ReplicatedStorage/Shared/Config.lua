@@ -1,0 +1,435 @@
+local Config: {[string]: any} = {}
+
+Config.Game = {
+	DisplayName = "Guess The Rule",
+	TotalRounds = 7,
+	GridSize = 30,
+	GreenCount = 4,
+	RedCount = 3,
+	RuleOptionCount = 4,
+	MinValidGridCount = 9,
+	MaxValidGridCount = 13,
+	MinObscurity3GridCount = 3,
+	RuleSupply = {
+		MinValidCards = 18,
+		MinInvalidCards = 20,
+		MinObscurity1ValidCards = 4,
+		MinObscurity2ValidCards = 3,
+		MinObscurity3ValidCards = 3,
+		HardMinObscurity3ValidCards = 2,
+	},
+}
+
+Config.Timing = {
+	RoundIntro = 4,
+	PickTime = 20,
+	RuleTime = 12,
+	RevealTime = 9,
+	PodiumTime = 20,
+	PracticePickBonus = 10,
+	ArenaRetryInterval = 2,
+	ArenaAcquireTimeout = 20,
+	GuiCloseTime = 0.6,
+	GrowHold = 1.5,
+}
+
+Config.UI = {
+	Enabled = true,
+	ReducedMotion = false,
+	Open = {
+		Time = 0.28,
+		Style = Enum.EasingStyle.Back,
+		Direction = Enum.EasingDirection.Out,
+		FromScale = 0.85,
+	},
+	Close = {
+		Time = 0.18,
+		Style = Enum.EasingStyle.Quad,
+		Direction = Enum.EasingDirection.In,
+		ToScale = 0.9,
+	},
+	ReducedMotionTime = 0.12,
+	Focus = {
+		Time = 0.35,
+		GridHideTime = 0.18,
+		GridStep = 0.008,
+		ReturnTime = 0.3,
+		ExamplesDim = 1,
+		MaxHeightFraction = 0.62,
+		Padding = 0.04,
+		Gap = 12,
+		Easing = "Quint",
+		Dim = 0.35,
+		PopDelay = 0.12,
+		MinCardSize = 80,
+		UseFocusSlot = true,
+		HideHintWhenTight = true,
+	},
+	TimerPulse = {
+		Enabled = true,
+		LastSeconds = 5,
+	},
+	Colors = {
+		Text = Color3.new(1, 1, 1),
+		Urgent = Color3.fromRGB(255, 95, 95),
+	},
+	Values = {
+		Zero = 0,
+		One = 1,
+		Half = 0.5,
+		Positive = 1,
+		Negative = -1,
+		White = Color3.new(1, 1, 1),
+		Black = Color3.new(0, 0, 0),
+		CenterAnchor = Vector2.new(0.5, 0.5),
+	},
+	Reduced = {
+		Style = Enum.EasingStyle.Quad,
+		OpenDirection = Enum.EasingDirection.Out,
+		CloseDirection = Enum.EasingDirection.In,
+	},
+	Hover = {
+		Scale = 1.06,
+		Time = 0.12,
+		Brighten = 0.12,
+		StrokeBoost = 1,
+		Style = Enum.EasingStyle.Quad,
+		Direction = Enum.EasingDirection.Out,
+	},
+	Press = {
+		Scale = 0.94,
+		Time = 0.07,
+		Brighten = 0.08,
+		Style = Enum.EasingStyle.Quad,
+		Direction = Enum.EasingDirection.Out,
+	},
+	Release = {
+		Time = 0.18,
+		Style = Enum.EasingStyle.Back,
+		Direction = Enum.EasingDirection.Out,
+	},
+	Disabled = {
+		Brightness = 0.45,
+		Transparency = 0.25,
+	},
+	Stagger = {
+		Step = 0.04,
+		Max = 0.6,
+		MobileStep = 0.025,
+	},
+	Slide = {
+		Offset = 0.06,
+	},
+	Pulse = {
+		Scale = 1.08,
+		Time = 0.16,
+		Style = Enum.EasingStyle.Back,
+		Direction = Enum.EasingDirection.Out,
+		SettleStyle = Enum.EasingStyle.Quad,
+		SettleDirection = Enum.EasingDirection.Out,
+	},
+	BadgeSlam = {
+		Scale = 1.6,
+		Style = Enum.EasingStyle.Back,
+		Direction = Enum.EasingDirection.Out,
+		SettleStyle = Enum.EasingStyle.Back,
+		SettleDirection = Enum.EasingDirection.Out,
+	},
+	BigPointsPulse = {
+		Scale = 1.35,
+	},
+	LegendaryPulse = {
+		Scale = 1.18,
+	},
+	PopIn = {
+		Time = 0.28,
+		Style = Enum.EasingStyle.Back,
+		Direction = Enum.EasingDirection.Out,
+	},
+	Shake = {
+		Offset = 8,
+		Time = 0.28,
+		Oscillations = 4,
+		Style = Enum.EasingStyle.Quad,
+		Direction = Enum.EasingDirection.Out,
+	},
+	CountUp = {
+		Time = 0.45,
+		Style = Enum.EasingStyle.Quad,
+		Direction = Enum.EasingDirection.Out,
+	},
+	FadeText = {
+		Time = 0.12,
+		Style = Enum.EasingStyle.Quad,
+		Direction = Enum.EasingDirection.Out,
+	},
+	CardTween = {
+		Time = 0.18,
+		Style = Enum.EasingStyle.Quad,
+		Direction = Enum.EasingDirection.Out,
+		FlashStyle = Enum.EasingStyle.Quad,
+		FlashDirection = Enum.EasingDirection.Out,
+	},
+	Toast = {
+		Duration = 3,
+	},
+	Reveal = {
+		StageDelay = 0.8,
+	},
+	Countdown = {
+		UrgentUnder = 4,
+	},
+	HoverSoundThrottle = 0.05,
+	Card = {
+		NormalColor = Color3.fromRGB(38, 48, 68),
+		ValidColor = Color3.fromRGB(38, 112, 76),
+		InvalidColor = Color3.fromRGB(128, 55, 60),
+		LockedColor = Color3.fromRGB(56, 89, 150),
+		DimColor = Color3.fromRGB(34, 37, 45),
+		LockedFlashColor = Color3.fromRGB(255, 224, 110),
+		SelectedStrokeColor = Color3.fromRGB(255, 224, 110),
+		DefaultStrokeColor = Color3.fromRGB(180, 190, 210),
+		HoverScale = 1.08,
+		PressScale = 0.94,
+		HoverZIndexBoost = 1,
+		SelectedStrokeTransparency = 0,
+		SelectedStrokeThickness = 3,
+		NormalStrokeThickness = 1,
+		StateOverlayTransparency = 0.35,
+		DimTransparency = 0.5,
+		FlashTime = 0.12,
+		HoverEdgePadding = 8,
+	},
+	Screens = {
+		PadHUD = "Pop",
+		BotSetup = "Pop",
+		MatchHUD = "SlideDown",
+		RoundScreen = "Fade",
+		RulePanel = "Pop",
+		RevealScreen = "Pop",
+		PodiumScreen = "Pop",
+		Toast = "SlideDown",
+		SkipPracticeButton = "Pop",
+		TutorialPrompt = "Pop",
+		TutorialConfirm = "Pop",
+		TutorialCoach = "SlideUp",
+	},
+}
+
+Config.Tutorial = {
+	Enabled = true,
+	LockPickToGuide = true,
+	LockRuleToGuide = true,
+	JoinCountdown = 5,
+	StartDelay = 1,
+	PauseCountdownOnConfirm = false,
+	ArenaName = "Arena_0",
+	BotCount = 4,
+	IntroSeconds = 1,
+	NoTimeout = 3600,
+	FadeTime = 0.3,
+	ShowAvatar = true,
+	PrepareTimeout = 1.5,
+	ZIndex = {
+		Spotlight = 400,
+		Prompt = 405,
+		Coach = 410,
+		Confirm = 420,
+		Fade = 430,
+	},
+	Spotlight = {
+		Dim = 0.45,
+		DimColor = Color3.new(0, 0, 0),
+		Padding = 8,
+		Follow = 14,
+		FadeTime = 0.2,
+		Block = true,
+		Interactive = true,
+		Instant = false,
+		UnblockAfter = 25,
+		WaitTarget = 2,
+		Ring = true,
+		RingColor = Color3.fromRGB(255, 214, 64),
+		RingThickness = 3,
+		RingCorner = 10,
+		RingPulse = 0.8,
+		Pointer = false,
+		PointerText = "▼",
+	},
+	Coach = {
+		Movable = true,
+		Margin = 12,
+		MoveTime = 0.25,
+		MaxWidth = 520,
+	},
+	Text = {
+		JoinTitle = "Joining tutorial in {s}s",
+		JoinSub = "Learn how to play in about a minute.",
+		Cancel = "CANCEL",
+		ConfirmQuestion = "Skip the tutorial?",
+		ConfirmBody = "You can still learn as you play.",
+		Yes = "YES, SKIP",
+		No = "NO, KEEP IT",
+		Skipped = "Tutorial skipped",
+		RoundLabel = "TUTORIAL",
+	},
+}
+
+Config.Podium = {
+	RiseTime = 0.5,
+	RiseStagger = 0.25,
+	RiseOffset = 72,
+	ConfettiCount = 24,
+	ConfettiDuration = 2.5,
+	ConfettiHorizontalSpread = 240,
+	ConfettiVerticalTravel = 180,
+	ConfettiRotation = 360,
+	CountdownRefreshInterval = 0.1,
+	LocalHighlightColor = Color3.fromRGB(255, 215, 0),
+	LocalHighlightBackgroundColor = Color3.fromRGB(59, 54, 38),
+	DefaultStrokeColor = Color3.fromRGB(100, 110, 130),
+}
+
+Config.UI.Podium = {
+	RiseTime = Config.Podium.RiseTime,
+	ConfettiDuration = Config.Podium.ConfettiDuration,
+}
+
+Config.Network = {
+	RemoteRateLimit = 0.1,
+}
+
+Config.Scoring = {
+	Valid = 10,
+	Uncommon = 10,
+	Rare = 30,
+	Legendary = 50,
+	Rule = 40,
+	MaxRound = 100,
+}
+
+Config.Game.MaxScore = Config.Game.TotalRounds * (
+	Config.Scoring.Valid + Config.Scoring.Legendary + Config.Scoring.Rule
+)
+
+Config.Rarity = {
+	Common = "COMMON",
+	Uncommon = "UNCOMMON",
+	Rare = "RARE",
+	Legendary = "LEGENDARY",
+	None = "NONE",
+	ByObscurity = { "COMMON", "UNCOMMON", "RARE" },
+	MinLegendaryPerRound = 1,
+	MaxLegendaryPerRound = 2,
+}
+
+Config.Pads = {
+	PvP = {
+		Min = 4,
+		Max = 8,
+		Countdown = 15,
+		FullCountdown = 15,
+		ShortenWhenFull = false,
+		PollRate = 0.25,
+		PlayAgainPad = "PvPPad_1",
+		ReturnSpreadSpacing = 3,
+		ReturnCharacterFootprint = 2,
+	},
+	Bots = {
+		DisplayStart = 3,
+		DisplayMax = 4,
+		Countdown = 5,
+	},
+}
+
+Config.Debug = {
+	Pads = false,
+	CardFocus = false,
+	GuiHit = false,
+	Tutorial = false,
+}
+
+--[[
+Absolute pillar-height math:
+0 points = 4 studs.
+100 points = 4 + 100 * (26 / 700) ≈ 7.714 studs.
+700 points = 4 + 700 * (26 / 700) = 30 studs.
+]]
+Config.Pillars = {
+	BaseHeight = 4,
+	MaxHeight = 30,
+	MaxScore = Config.Game.MaxScore,
+	StudsPerPoint = (30 - 4) / Config.Game.MaxScore,
+	GrowTime = 1.6,
+	HighlightDuration = 2,
+	WinnerColor = Color3.fromRGB(255, 215, 0),
+	LeftNameTagColor = Color3.fromRGB(145, 145, 145),
+}
+
+Config.Bots = {
+	MinBots = 4,
+	MaxBots = 7,
+	DefaultBots = 4,
+	Names = {
+		"Avery", "Bailey", "Casey", "Dakota", "Emerson", "Finley",
+		"Gray", "Harper", "Indigo", "Jordan", "Kai", "Logan",
+		"Morgan", "Nova", "Oakley", "Parker", "Quinn", "Riley",
+		"Sawyer", "Taylor", "Uma", "Val", "Winter", "Xander",
+		"Yael", "Zion", "Alex", "Blake", "Cameron", "Drew",
+	},
+	UserIds = {},
+	PickDelay = { 3, 14 },
+	RuleDelay = { 2, 8 },
+	ValidAccuracy = { 0.55, 0.85 },
+	RuleAccuracy = { 0.45, 0.8 },
+	ObscurityLove = { 0, 0.35 },
+}
+
+Config.Sounds = {
+	Enabled = true,
+	MasterVolume = 1,
+	Debug = false,
+	Hover = { Id = "", Volume = 0.35, Speed = 1, SpeedJitter = 0.05, Cooldown = 0.06 },
+	Click = { Id = "", Volume = 0.5, Speed = 1, SpeedJitter = 0.03, Cooldown = 0.04 },
+	Open = { Id = "", Volume = 0.45, Speed = 1, SpeedJitter = 0.03, Cooldown = 0.08 },
+	Close = { Id = "", Volume = 0.4, Speed = 1, SpeedJitter = 0.03, Cooldown = 0.08 },
+	Select = { Id = "", Volume = 0.55, Speed = 1, SpeedJitter = 0.04, Cooldown = 0.08 },
+	Back = { Id = "", Volume = 0.45, Speed = 1, SpeedJitter = 0.03, Cooldown = 0.08 },
+	Lock = { Id = "", Volume = 0.6, Speed = 1, SpeedJitter = 0.03, Cooldown = 0.08 },
+	Tick = { Id = "", Volume = 0.3, Speed = 1, SpeedJitter = 0.02, Cooldown = 0.05 },
+	Correct = { Id = "", Volume = 0.65, Speed = 1, SpeedJitter = 0.03, Cooldown = 0.08 },
+	Wrong = { Id = "", Volume = 0.55, Speed = 1, SpeedJitter = 0.03, Cooldown = 0.08 },
+	Legendary = { Id = "", Volume = 0.8, Speed = 1, SpeedJitter = 0.04, Cooldown = 0.08 },
+	Win = { Id = "", Volume = 0.8, Speed = 1, SpeedJitter = 0.03, Cooldown = 0.1 },
+	Reveal = { Id = "", Volume = 0.6, Speed = 1, SpeedJitter = 0.03, Cooldown = 0.08 },
+	Notify = { Id = "", Volume = 0.45, Speed = 1, SpeedJitter = 0.02, Cooldown = 0.08 },
+	Error = { Id = "", Volume = 0.5, Speed = 1, SpeedJitter = 0.02, Cooldown = 0.08 },
+	TutorialStep = { Id = "", Volume = 0.5, Speed = 1, SpeedJitter = 0.03, Cooldown = 0.08 },
+	Whoosh = { Id = "", Volume = 0.55, Speed = 1, SpeedJitter = 0.05, Cooldown = 0.08 },
+}
+
+Config.RemoteFolderName = "RemoteFolder"
+
+Config.RemoteList = {
+	"PadStatus",
+	"BotSetup",
+	"MatchStarted",
+	"RoundStart",
+	"CardLockAck",
+	"RuleOptions",
+	"RuleLockAck",
+	"PickProgress",
+	"RoundReveal",
+	"ScoreUpdate",
+	"PodiumShow",
+	"MatchEnded",
+	"Notify",
+	"StartBotMatch",
+	"LeavePad",
+	"LockCard",
+	"SubmitRule",
+	"PlayAgainChoice",
+	"SkipPractice",
+}
+
+return Config
