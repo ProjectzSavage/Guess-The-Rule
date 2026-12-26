@@ -377,6 +377,9 @@ Config.Pillars = {
 	MaxScore = Config.Game.MaxScore,
 	StudsPerPoint = (30 - 4) / Config.Game.MaxScore,
 	GrowTime = 1.6,
+	GrowEasing = "Quart", -- Easing style used by scored pillar growth.
+	GrowDirection = "Out", -- Easing direction used by scored pillar growth.
+	GrowMinFraction = 0.6, -- Minimum fraction of GrowTime for a positive gain.
 	HighlightDuration = 2,
 	WinnerColor = Color3.fromRGB(255, 215, 0),
 	LeftNameTagColor = Color3.fromRGB(145, 145, 145),
@@ -413,23 +416,53 @@ Config.PillarFx = {
 		EndSize = 0,
 		RotSpeed = { -90, 90 },
 	},
+	GrowSide = { -- Side-face dust emitter settings.
+		Enabled = true, -- Enable dust on the four visible side faces while growing.
+		Rate = 12, -- Particles emitted per side face per second.
+		Color = Color3.fromRGB(190, 180, 165), -- Match the configured grow dust color.
+		Size = 1.0, -- Starting size of each side dust particle.
+		Lifetime = { 0.4, 0.8 }, -- Side dust particle lifetime range in seconds.
+		Speed = { 1, 3 }, -- Side dust particle speed range.
+		Acceleration = Vector3.new(0, 6, 0), -- Upward acceleration for side dust.
+		Transparency = { 0.2, 1 }, -- Side dust fades out over its lifetime.
+	},
 	Bounce = {
 		Enabled = true,
 		Height = 1.2,
 		Time = 0.5,
 		RiseEasing = Enum.EasingStyle.Quad,
 		SettleEasing = Enum.EasingStyle.Quad,
+		SquashStretch = { -- Width multipliers for bounce squash and stretch.
+			Enabled = true, -- Enable width changes during the three bounce phases.
+			StretchWidth = 1.04, -- X/Z width multiplier while the pillar rises.
+			SquashWidth = 0.96, -- X/Z width multiplier while the pillar settles.
+		},
 	},
 	Landing = {
 		Enabled = true,
 		DustCount = 16,
+		TopBurst = { -- Landing sparkle burst settings.
+			Enabled = true, -- Emit a gold spark burst from the top face on landing.
+			Count = 14, -- Number of landing sparks emitted from the top face.
+		},
 	},
 	Crown = {
 		Enabled = true,
+		Anchor = "Head", -- Preferred crown attachment anchor.
+		SizeStuds = 2.6, -- Crown is sized in studs when this value is greater than zero.
+		HeadTopOffset = 0.05, -- Extra vertical offset above the head top.
+		FallbackRootHeight = 2.7, -- Crown offset above HumanoidRootPart when Head is unavailable.
+		FallbackAbovePillarTop = 5.6, -- Crown offset above the pillar top when no character anchor exists.
+		AlwaysOnTop = true, -- Keep the leader crown visible through occlusion.
+		PopOutTime = 0.15, -- Duration of the crown removal animation.
+		Burst = { -- Crown creation sparkle settings.
+			Enabled = true, -- Emit sparkle particles only when a crown is created.
+			Count = 12, -- Number of gold sparkle particles in the creation burst.
+		},
 		Text = "👑",
 		-- empty = emoji text crown.
 		ImageId = "",
-		Size = 48,
+		Size = 48, -- Legacy pixel size, used only when SizeStuds is not greater than zero.
 		ExtraOffset = 1.5,
 		MaxDistance = 250,
 		TextColor = Color3.fromRGB(255, 214, 64),
@@ -462,6 +495,22 @@ Config.PillarFx = {
 		Transparency = { 0, 0.1 },
 		LightEmission = 0,
 		EndSize = 0,
+	},
+	-- paste your own IDs; empty = silent
+	Sounds = { -- Optional positional pillar effect sounds.
+		RollOffMaxDistance = 120, -- Maximum positional range for pillar effect sounds.
+		GrowLoop = {
+			Id = "", -- Paste your own IDs; empty = silent.
+			Volume = 0.5, -- Playback volume for the looping grow sound.
+		},
+		Land = {
+			Id = "", -- Paste your own IDs; empty = silent.
+			Volume = 0.8, -- Playback volume for the landing sound.
+		},
+		Crown = {
+			Id = "", -- Paste your own IDs; empty = silent.
+			Volume = 0.7, -- Playback volume for the crown creation sound.
+		},
 	},
 }
 

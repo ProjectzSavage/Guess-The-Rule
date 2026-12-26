@@ -6,6 +6,11 @@ local Config = require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("Co
 local PillarFx = {}
 
 local warnedFunctions: {[string]: boolean} = {}
+local crownHeadConnections: {[BillboardGui]: {RBXScriptConnection}} = setmetatable({}, { __mode = "k" })
+local crownPopTweens: {[BillboardGui]: Tween} = setmetatable({}, { __mode = "k" })
+local crownCharacters: {[BillboardGui]: Model} = setmetatable({}, { __mode = "k" })
+local soundFadeTweens: {[Sound]: Tween} = setmetatable({}, { __mode = "k" })
+local soundFadeConnections: {[Sound]: RBXScriptConnection} = setmetatable({}, { __mode = "k" })
 local crownDepthModeReported = false
 
 local function debugFx(message: string)
@@ -60,9 +65,7 @@ local function getPart(pillar: Instance): BasePart?
 		return pillar
 	end
 	if pillar:IsA("Model") then
-		if pillar.PrimaryPart then
-			return pillar.PrimaryPart
-		end
+		if pillar.PrimaryPart then return pillar.PrimaryPart end
 		return pillar:FindFirstChildWhichIsA("BasePart", true)
 	end
 	return nil
@@ -74,10 +77,11 @@ local function countCreated(pillar: BasePart)
 	pcall(function() pillar:SetAttribute("PillarFxCreatedCount", nextCount) end)
 end
 
-local function markCreated(instance: Instance, pillar: BasePart)
+local function markCreated(instance: Instance, pillar: BasePart, parent: Instance?)
+	local targetParent = parent or pillar
 	pcall(function() instance:SetAttribute("PillarFx", true) end)
-	pcall(function() instance.Parent = pillar end)
-	if instance.Parent == pillar then
+	pcall(function() instance.Parent = targetParent end)
+	if instance.Parent == targetParent then
 		countCreated(pillar)
 	end
 end
@@ -143,29 +147,209 @@ local function ensureEmitter(pillar: BasePart, name: string, settings: any, dire
 	return emitter
 end
 
-local function crownOffset(part: BasePart, config: any): (Vector3, number)
-	local nameTag = part:FindFirstChild("NameTag")
-	local tagOffset = Vector3.zero
-	local tagHeightStuds = 0
-	if nameTag and nameTag:IsA("BillboardGui") then
-		tagOffset = nameTag.StudsOffset
-		tagHeightStuds = nameTag.Size.Y.Scale * 2 + nameTag.Size.Y.Offset / 32
+local function findSound(pillar: BasePart, name: string): Sound?
+	local existing = pillar:FindFirstChild(name)
+	if existing and existing:IsA("Sound") and existing:GetAttribute("PillarFx") == true then
+		return existing
 	end
-	local yOffset = part.Size.Y / 2 + tagOffset.Y + tagHeightStuds + (tonumber(config.ExtraOffset) or 1.5)
-	return Vector3.new(tagOffset.X, yOffset, tagOffset.Z), yOffset
+	return nil
 end
 
-local function makeCrown(pillar: BasePart): (BillboardGui, string, number)
+local function makeSound(pillar: BasePart, name: string, settings: any, parent: Instance?): Sound?
+	local assetId = normalizeAssetId(settings and settings.Id)
+	if not assetId then return nil end
+	local sound = Instance.new("Sound")
+	sound.Name = name
+	sound.Volume = math.max(0, tonumber(settings.Volume) or 0.5)
+	sound.RollOffMaxDistance = math.max(1, tonumber(Config.PillarFx.Sounds.RollOffMaxDistance) or 120)
+	pcall(function() sound.SoundId = assetId end)
+	markCreated(sound, pillar, parent)
+	return sound
+end
+
+local function cancelSoundFade(sound: Sound)
+	local connection = soundFadeConnections[sound]
+	if connection then
+		connection:Disconnect()
+		soundFadeConnections[sound] = nil
+	end
+	local tween = soundFadeTweens[sound]
+	if tween then
+		tween:Cancel()
+		soundFadeTweens[sound] = nil
+	end
+end
+
+local function playGrowLoop(pillar: BasePart)
+	local soundConfig = Config.PillarFx.Sounds and Config.PillarFx.Sounds.GrowLoop
+	if not normalizeAssetId(soundConfig and soundConfig.Id) then return end
+	local sound = findSound(pillar, "PillarFxGrowLoop")
+	if not sound then
+		sound = makeSound(pillar, "PillarFxGrowLoop", soundConfig, pillar)
+	end
+	if not sound then return end
+	cancelSoundFade(sound)
+	sound.Volume = math.max(0, tonumber(soundConfig.Volume) or 0.5)
+	sound.Looped = true
+	if not sound.IsPlaying then sound:Play() end
+end
+
+local function fadeGrowLoop(pillar: BasePart)
+	local sound = findSound(pillar, "PillarFxGrowLoop")
+	if not sound then return end
+	cancelSoundFade(sound)
+	local tween = TweenService:Create(sound, TweenInfo.new(0.15, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), { Volume = 0 })
+	soundFadeTweens[sound] = tween
+	soundFadeConnections[sound] = tween.Completed:Connect(function(playbackState)
+		soundFadeConnections[sound] = nil
+		soundFadeTweens[sound] = nil
+		if playbackState == Enum.PlaybackState.Completed and sound.Parent then
+			sound:Stop()
+			sound:Destroy()
+		end
+	end)
+	tween:Play()
+end
+
+local function playOneShot(pillar: BasePart, name: string, settings: any, parent: Instance?): Sound?
+	local sound = makeSound(pillar, name, settings, parent)
+	if not sound then return nil end
+	sound:Play()
+	Debris:AddItem(sound, 6)
+	return sound
+end
+
+local function crownHeadConnectionsClear(gui: BillboardGui)
+	local connections = crownHeadConnections[gui]
+	if connections then
+		for _, connection in ipairs(connections) do connection:Disconnect() end
+		crownHeadConnections[gui] = nil
+	end
+end
+
+local function cancelCrownPop(gui: BillboardGui)
+	local tween = crownPopTweens[gui]
+	if tween then
+		tween:Cancel()
+		crownPopTweens[gui] = nil
+	end
+end
+
+local function destroyCrown(gui: BillboardGui)
+	crownHeadConnectionsClear(gui)
+	cancelCrownPop(gui)
+	crownCharacters[gui] = nil
+	if gui.Parent then gui:Destroy() end
+end
+
+local function crownSizeStuds(config: any): number
+	return math.max(0, tonumber(config.SizeStuds) or 0)
+end
+
+local function chooseCrownAnchor(
+	pillar: BasePart,
+	config: any,
+	adorneePart: BasePart?,
+	storedCharacter: Model?,
+	forcePillar: boolean?
+): (BasePart, string, number, BasePart?, Model?)
+	local character = storedCharacter
+	if adorneePart and adorneePart:IsA("BasePart") then
+		local parentModel = adorneePart.Parent
+		if parentModel and parentModel:IsA("Model") then character = parentModel end
+	end
+	local head: BasePart? = nil
+	if adorneePart and adorneePart:IsA("BasePart") and adorneePart.Name == "Head" and adorneePart.Parent == character then
+		head = adorneePart
+	elseif character and character.Parent then
+		local foundHead = character:FindFirstChild("Head")
+		if foundHead and foundHead:IsA("BasePart") then head = foundHead end
+	end
+	local root: BasePart? = nil
+	if character and character.Parent then
+		local foundRoot = character:FindFirstChild("HumanoidRootPart")
+		if foundRoot and foundRoot:IsA("BasePart") then root = foundRoot end
+	end
+	if not forcePillar and head and head.Parent == character and tostring(config.Anchor or "Head") == "Head" then
+		local sizeStuds = crownSizeStuds(config)
+		local offsetY = head.Size.Y / 2 + sizeStuds / 2 + (tonumber(config.HeadTopOffset) or 0)
+		return head, "head", offsetY, head, character
+	end
+	if not forcePillar and root then
+		return root, "root", tonumber(config.FallbackRootHeight) or 2.7, head, character
+	end
+	local pillarOffset = pillar.Size.Y / 2 + (tonumber(config.FallbackAbovePillarTop) or 5.6)
+	return pillar, "pillar", pillarOffset, head, character
+end
+
+local function crownOffsetForPillar(pillar: BasePart, config: any): number
+	return pillar.Size.Y / 2 + (tonumber(config.FallbackAbovePillarTop) or 5.6)
+end
+
+local function fallbackCrownToPillar(gui: BillboardGui, pillar: BasePart)
+	if not gui.Parent or gui:GetAttribute("PillarFxDying") == true then return end
+	crownHeadConnectionsClear(gui)
+	local character = crownCharacters[gui]
+	local root: BasePart? = nil
+	if character and character.Parent then
+		local foundRoot = character:FindFirstChild("HumanoidRootPart")
+		if foundRoot and foundRoot:IsA("BasePart") then root = foundRoot end
+	end
+	if root then
+		gui.Adornee = root
+		gui.StudsOffset = Vector3.new(0, tonumber(Config.PillarFx.Crown.FallbackRootHeight) or 2.7, 0)
+		debugFx(string.format("crown anchor fallback %s anchor=root", pillar.Name))
+	else
+		gui.Adornee = pillar
+		gui.StudsOffset = Vector3.new(0, crownOffsetForPillar(pillar, Config.PillarFx.Crown), 0)
+		debugFx(string.format("crown anchor fallback %s anchor=pillar", pillar.Name))
+	end
+end
+
+local function watchCrownHead(gui: BillboardGui, pillar: BasePart, head: BasePart?, character: Model?)
+	crownHeadConnectionsClear(gui)
+	if not head or not character then return end
+	crownCharacters[gui] = character
+	local function checkHead()
+		if not head.Parent or head.Parent ~= character or not head:IsDescendantOf(character) then
+			fallbackCrownToPillar(gui, pillar)
+		end
+	end
+	local ancestryConnection = head.AncestryChanged:Connect(checkHead)
+	local destroyingConnection = head.Destroying:Connect(function()
+		fallbackCrownToPillar(gui, pillar)
+	end)
+	crownHeadConnections[gui] = { ancestryConnection, destroyingConnection }
+end
+
+local function getHeadTopY(head: BasePart?): string
+	if not head or not head.Parent then return "none" end
+	return string.format("%.3f", head.Position.Y + head.Size.Y / 2)
+end
+
+local function nameTagWorldY(pillar: BasePart): string
+	local nameTag = pillar:FindFirstChild("NameTag")
+	if nameTag and nameTag:IsA("BillboardGui") then
+		return string.format("%.3f", pillar.Position.Y + nameTag.StudsOffset.Y)
+	end
+	return "none"
+end
+
+local function makeCrown(pillar: BasePart, anchor: BasePart, anchorName: string, offsetY: number): (BillboardGui, UIScale, string)
 	local config = Config.PillarFx.Crown
 	local gui = Instance.new("BillboardGui")
 	gui.Name = "Crown"
-	gui.Adornee = pillar
-	gui.AlwaysOnTop = true
+	gui.Adornee = anchor
+	gui.AlwaysOnTop = config.AlwaysOnTop == true
 	gui.MaxDistance = tonumber(config.MaxDistance) or 250
-	local size = math.max(1, tonumber(config.Size) or 48)
-	gui.Size = UDim2.fromOffset(size, size)
-	local offset, offsetY = crownOffset(pillar, config)
-	gui.StudsOffset = offset
+	local sizeStuds = crownSizeStuds(config)
+	if sizeStuds > 0 then
+		gui.Size = UDim2.fromScale(sizeStuds, sizeStuds)
+	else
+		local legacySize = math.max(1, tonumber(config.Size) or 48)
+		gui.Size = UDim2.fromOffset(legacySize, legacySize)
+	end
+	gui.StudsOffset = Vector3.new(0, offsetY, 0)
 	markCreated(gui, pillar)
 
 	local content = Instance.new("Frame")
@@ -175,14 +359,12 @@ local function makeCrown(pillar: BasePart): (BillboardGui, string, number)
 	content.AnchorPoint = Vector2.new(0.5, 0.5)
 	content.Position = UDim2.fromScale(0.5, 0.5)
 	content.Size = UDim2.fromScale(1, 1)
-	markCreated(content, pillar)
-	content.Parent = gui
+	markCreated(content, pillar, gui)
 
 	local scale = Instance.new("UIScale")
 	scale.Name = "CrownPopScale"
 	scale.Scale = 0
-	markCreated(scale, pillar)
-	scale.Parent = content
+	markCreated(scale, pillar, content)
 
 	local imageId = normalizeAssetId(config.ImageId)
 	local mode = if imageId then "image" else "text"
@@ -193,8 +375,7 @@ local function makeCrown(pillar: BasePart): (BillboardGui, string, number)
 		image.Size = UDim2.fromScale(1, 1)
 		image.ScaleType = Enum.ScaleType.Fit
 		pcall(function() image.Image = imageId end)
-		markCreated(image, pillar)
-		image.Parent = content
+		markCreated(image, pillar, content)
 	else
 		local label = Instance.new("TextLabel")
 		label.Name = "CrownText"
@@ -206,18 +387,95 @@ local function makeCrown(pillar: BasePart): (BillboardGui, string, number)
 		label.TextColor3 = config.TextColor or Color3.fromRGB(255, 214, 64)
 		label.TextStrokeColor3 = config.TextStrokeColor or Color3.fromRGB(40, 30, 10)
 		label.TextStrokeTransparency = tonumber(config.TextStrokeTransparency) or 0.15
-		markCreated(label, pillar)
-		label.Parent = content
+		markCreated(label, pillar, content)
 	end
 
-	local tweenInfo = TweenInfo.new(
-		math.max(0, tonumber(config.PopTime) or 0.25),
-		config.PopEasing or Enum.EasingStyle.Back,
-		Enum.EasingDirection.Out
-	)
-	local popTween = TweenService:Create(scale, tweenInfo, { Scale = 1 })
+	local popTime = math.max(0, tonumber(config.PopTime) or 0.25)
+	local popStyle = config.PopEasing or Enum.EasingStyle.Back
+	local popTween = TweenService:Create(scale, TweenInfo.new(popTime, popStyle, Enum.EasingDirection.Out), { Scale = 1 })
 	popTween:Play()
-	return gui, mode, offsetY
+	debugFx(string.format(
+		"crown created %s anchor=%s offsetY=%.3f sizeStuds=%.3f",
+		pillar.Name,
+		anchorName,
+		offsetY,
+		sizeStuds
+	))
+	local worldY = anchor.Position.Y + offsetY
+	debugFx(string.format(
+		"crown worldY=%.3f nameTagWorldY=%s headTopWorldY=%s",
+		worldY,
+		nameTagWorldY(pillar),
+		getHeadTopY(if anchorName == "head" then anchor else nil)
+	))
+	return gui, scale, mode
+end
+
+local function emitCrownBurst(pillar: BasePart, head: BasePart?, soundConfig: any)
+	local crownConfig = Config.PillarFx.Crown
+	local burstConfig = crownConfig.Burst
+	local burstEnabled = burstConfig and burstConfig.Enabled == true
+	local soundId = normalizeAssetId(soundConfig and soundConfig.Id)
+	if not burstEnabled and not soundId then return end
+
+	local attachment = Instance.new("Attachment")
+	attachment.Name = "PillarFxCrownFxPoint"
+	if head and head.Parent then
+		local headTop = head.Position + Vector3.new(0, head.Size.Y / 2 + (tonumber(crownConfig.HeadTopOffset) or 0), 0)
+		attachment.Position = pillar.CFrame:PointToObjectSpace(headTop)
+	else
+		attachment.Position = Vector3.new(0, pillar.Size.Y / 2 + 0.08, 0)
+	end
+	markCreated(attachment, pillar)
+
+	if burstEnabled then
+		local sparks = Config.PillarFx.GrowSparks
+		if sparks then
+			local settings = table.clone(sparks)
+			settings.Rate = 0
+			settings.Color = Color3.fromRGB(255, 214, 64)
+			settings.Lifetime = { 0.35, 0.7 }
+			settings.Speed = { 3, 7 }
+			settings.Acceleration = Vector3.new(0, 2, 0)
+			local emitter = Instance.new("ParticleEmitter")
+			emitter.Name = "PillarFxCrownBurst"
+			configureEmitter(emitter, settings, Enum.NormalId.Top)
+			markCreated(emitter, pillar, attachment)
+			emitter:Emit(math.max(0, math.floor(tonumber(burstConfig.Count) or 0)))
+			debugFx(string.format("crown burst %s emit=%d", pillar.Name, math.max(0, math.floor(tonumber(burstConfig.Count) or 0))))
+		end
+	end
+
+	if soundId then
+		local sound = makeSound(pillar, "PillarFxCrownSound", soundConfig, attachment)
+		if sound then
+			sound:Play()
+			Debris:AddItem(sound, 6)
+		end
+	end
+	Debris:AddItem(attachment, if soundId then 6 else 1)
+end
+
+local function startGrowSideEmitters(part: BasePart, settings: any)
+	if not settings or settings.Enabled ~= true then return end
+	local faces = {
+		{ Name = "Front", Direction = Enum.NormalId.Front },
+		{ Name = "Back", Direction = Enum.NormalId.Back },
+		{ Name = "Left", Direction = Enum.NormalId.Left },
+		{ Name = "Right", Direction = Enum.NormalId.Right },
+	}
+	for _, face in ipairs(faces) do
+		local emitter = ensureEmitter(part, "PillarFxGrowSide" .. face.Name, settings, face.Direction)
+		emitter.Enabled = true
+		debugEmitter(emitter)
+	end
+end
+
+local function stopGrowSideEmitters(part: BasePart)
+	for _, faceName in ipairs({ "Front", "Back", "Left", "Right" }) do
+		local emitter = findEmitter(part, "PillarFxGrowSide" .. faceName)
+		if emitter then emitter.Enabled = false end
+	end
 end
 
 function PillarFx.StartGrow(pillar: Instance)
@@ -226,18 +484,18 @@ function PillarFx.StartGrow(pillar: Instance)
 		local part = getPart(pillar)
 		if not part then return end
 		local config = Config.PillarFx
-		local dust = config.GrowDust
-		local sparks = config.GrowSparks
-		if dust and dust.Enabled == true then
-			local emitter = ensureEmitter(part, "PillarFxGrowDust", dust, Enum.NormalId.Bottom)
-			emitter.Enabled = true
-			debugEmitter(emitter)
+		if config.GrowDust and config.GrowDust.Enabled == true then
+			local dust = ensureEmitter(part, "PillarFxGrowDust", config.GrowDust, Enum.NormalId.Bottom)
+			dust.Enabled = true
+			debugEmitter(dust)
 		end
-		if sparks and sparks.Enabled == true then
-			local emitter = ensureEmitter(part, "PillarFxGrowSparks", sparks, Enum.NormalId.Top)
-			emitter.Enabled = true
-			debugEmitter(emitter)
+		if config.GrowSparks and config.GrowSparks.Enabled == true then
+			local sparks = ensureEmitter(part, "PillarFxGrowSparks", config.GrowSparks, Enum.NormalId.Top)
+			sparks.Enabled = true
+			debugEmitter(sparks)
 		end
+		startGrowSideEmitters(part, config.GrowSide)
+		playGrowLoop(part)
 	end)
 end
 
@@ -249,6 +507,8 @@ function PillarFx.StopGrow(pillar: Instance)
 		local sparks = findEmitter(part, "PillarFxGrowSparks")
 		if dust then dust.Enabled = false end
 		if sparks then sparks.Enabled = false end
+		stopGrowSideEmitters(part)
+		fadeGrowLoop(part)
 	end)
 end
 
@@ -256,46 +516,104 @@ function PillarFx.Landed(pillar: Instance)
 	protect("Landed", function()
 		if not Config.PillarFx or Config.PillarFx.Enabled ~= true then return end
 		local landing = Config.PillarFx.Landing
-		local dustConfig = Config.PillarFx.GrowDust
-		if not landing or landing.Enabled ~= true or not dustConfig or dustConfig.Enabled ~= true then return end
+		if not landing or landing.Enabled ~= true then return end
 		local part = getPart(pillar)
 		if not part then return end
-		local dust = ensureEmitter(part, "PillarFxGrowDust", dustConfig, Enum.NormalId.Bottom)
-		dust.Enabled = false
-		local emitCount = math.max(0, math.floor(tonumber(landing.DustCount) or 0))
-		dust:Emit(emitCount)
-		debugFx(string.format("landed %s emit=%d", part.Name, emitCount))
+		local dustConfig = Config.PillarFx.GrowDust
+		local dustCount = math.max(0, math.floor(tonumber(landing.DustCount) or 0))
+		if dustConfig and dustConfig.Enabled == true then
+			local dust = ensureEmitter(part, "PillarFxGrowDust", dustConfig, Enum.NormalId.Bottom)
+			dust.Enabled = false
+			dust:Emit(dustCount)
+		end
+		debugFx(string.format("landed %s emit=%d", part.Name, dustCount))
+
+		local topBurst = landing.TopBurst
+		local sparks = Config.PillarFx.GrowSparks
+		if topBurst and topBurst.Enabled == true and sparks and sparks.Enabled == true then
+			local settings = table.clone(sparks)
+			settings.Rate = 0
+			settings.Lifetime = { 0.18, 0.35 }
+			settings.Speed = { 7, 12 }
+			local emitter = ensureEmitter(part, "PillarFxLandingTopBurst", settings, Enum.NormalId.Top)
+			emitter.Enabled = false
+			local topCount = math.max(0, math.floor(tonumber(topBurst.Count) or 0))
+			emitter:Emit(topCount)
+			Debris:AddItem(emitter, 0.75)
+			debugFx(string.format("landed top %s emit=%d", part.Name, topCount))
+		end
+		local sounds = Config.PillarFx.Sounds
+		if sounds then playOneShot(part, "PillarFxLandSound", sounds.Land, part) end
 	end)
 end
 
-function PillarFx.SetCrown(pillar: Instance, on: boolean, score: number?)
+function PillarFx.SetCrown(pillar: Instance, on: boolean, score: number?, adorneePart: BasePart?)
 	protect("SetCrown", function()
 		if not Config.PillarFx then return end
-		if on and Config.PillarFx.Enabled ~= true then return end
-		local crownConfig = Config.PillarFx.Crown
-		if on and (not crownConfig or crownConfig.Enabled ~= true) then return end
 		local part = getPart(pillar)
 		if not part then return end
+		local crownConfig = Config.PillarFx.Crown
+		if not crownConfig then return end
 		local existing = part:FindFirstChild("Crown")
-		local hasFxCrown = existing ~= nil and existing:GetAttribute("PillarFx") == true
+		local hasFxCrown = existing ~= nil and existing:GetAttribute("PillarFx") == true and existing:IsA("BillboardGui")
 		if on then
+			if Config.PillarFx.Enabled ~= true or crownConfig.Enabled ~= true then return end
+			if hasFxCrown and existing:GetAttribute("PillarFxDying") == true then
+				destroyCrown(existing :: BillboardGui)
+				existing = nil
+				hasFxCrown = false
+			end
 			if hasFxCrown then
-				local offset, offsetY = crownOffset(part, crownConfig)
 				local crown = existing :: BillboardGui
-				crown.StudsOffset = offset
-				crown.AlwaysOnTop = true
-				debugFx(string.format("crown refresh %s offsetY=%.3f", part.Name, offsetY))
+				cancelCrownPop(crown)
+				local storedCharacter = crownCharacters[crown]
+				local anchor, anchorName, offsetY, head, character = chooseCrownAnchor(part, crownConfig, adorneePart, storedCharacter)
+				crown.Adornee = anchor
+				crown.AlwaysOnTop = crownConfig.AlwaysOnTop == true
+				crown.StudsOffset = Vector3.new(0, offsetY, 0)
+				local sizeStuds = crownSizeStuds(crownConfig)
+				if sizeStuds > 0 then
+					crown.Size = UDim2.fromScale(sizeStuds, sizeStuds)
+				end
+				crownCharacters[crown] = character
+				watchCrownHead(crown, part, head, character)
+				debugFx(string.format("crown refresh %s anchor=%s offsetY=%.3f", part.Name, anchorName, offsetY))
 			else
-				local _, mode, offsetY = makeCrown(part)
-				debugFx(string.format("crown created %s mode=%s offsetY=%.3f size=%g", part.Name, mode, offsetY, tonumber(crownConfig.Size) or 48))
-				if not crownDepthModeReported and Config.Debug and Config.Debug.PillarFx == true then
+				local storedCharacter = if adorneePart and adorneePart.Parent and adorneePart.Parent:IsA("Model") then adorneePart.Parent else nil
+				local anchor, anchorName, offsetY, head, character = chooseCrownAnchor(part, crownConfig, adorneePart, storedCharacter)
+				local crown, _scale, mode = makeCrown(part, anchor, anchorName, offsetY)
+				crownCharacters[crown] = character
+				debugFx(string.format("crown mode %s=%s", part.Name, mode))
+				watchCrownHead(crown, part, head, character)
+				emitCrownBurst(part, head, Config.PillarFx.Sounds and Config.PillarFx.Sounds.Crown)
+				if Config.Debug and Config.Debug.PillarFx == true and not crownDepthModeReported then
 					crownDepthModeReported = true
-					debugFx("crown AlwaysOnTop=true")
+					debugFx("crown AlwaysOnTop=" .. tostring(crownConfig.AlwaysOnTop == true))
 				end
 			end
 		elseif hasFxCrown then
-			existing:Destroy()
-			debugFx("crown off " .. part.Name)
+			local crown = existing :: BillboardGui
+			if crown:GetAttribute("PillarFxDying") ~= true then
+				crownHeadConnectionsClear(crown)
+				crown:SetAttribute("PillarFxDying", true)
+				local scale = crown:FindFirstChild("CrownContent")
+				local uiScale = scale and scale:FindFirstChild("CrownPopScale")
+				if uiScale and uiScale:IsA("UIScale") then
+					local tween = TweenService:Create(
+						uiScale,
+						TweenInfo.new(math.max(0, tonumber(crownConfig.PopOutTime) or 0.15), Enum.EasingStyle.Back, Enum.EasingDirection.In),
+						{ Scale = 0 }
+					)
+					crownPopTweens[crown] = tween
+					tween.Completed:Once(function(playbackState)
+						if playbackState == Enum.PlaybackState.Completed then destroyCrown(crown) end
+					end)
+					tween:Play()
+				else
+					destroyCrown(crown)
+				end
+				debugFx("crown off " .. part.Name)
+			end
 		end
 	end)
 end
@@ -316,7 +634,6 @@ function PillarFx.Confetti(pillar: Instance)
 			local emitter = Instance.new("ParticleEmitter")
 			emitter.Name = "PillarFxConfetti"
 			configureEmitter(emitter, {
-				Enabled = false,
 				Rate = config.Rate,
 				Color = color,
 				Size = config.Size,
@@ -329,11 +646,9 @@ function PillarFx.Confetti(pillar: Instance)
 				RotSpeed = config.RotSpeed,
 				Rotation = config.Rotation,
 				Transparency = config.Transparency,
-				Drag = config.Drag,
 			}, Enum.NormalId.Top)
 			emitter.Drag = tonumber(config.Drag) or 0
 			markCreated(emitter, part)
-			emitter.Enabled = false
 			local burstCount = perColor + (if index <= extra then 1 else 0)
 			emitter:Emit(burstCount)
 			Debris:AddItem(emitter, math.max(0.1, tonumber(config.Duration) or 3))
@@ -355,7 +670,14 @@ function PillarFx.Clear(pillar: Instance)
 		end
 		local removedCount = #marked
 		for _, instance in ipairs(marked) do
-			if instance.Parent then instance:Destroy() end
+			if instance:IsA("BillboardGui") then
+				destroyCrown(instance)
+			elseif instance:IsA("Sound") then
+				cancelSoundFade(instance)
+				instance:Destroy()
+			elseif instance.Parent then
+				instance:Destroy()
+			end
 		end
 		pcall(function() part:SetAttribute("PillarFxCreatedCount", nil) end)
 		if removedCount > 0 then debugFx("clear " .. part.Name) end

@@ -43,6 +43,7 @@ type ParticipantState = {
 	WaitThread: thread?,
 	Growing: boolean,
 	Bouncing: boolean,
+	CurrentScore: number,
 	BounceTweens: {Tween},
 }
 
@@ -247,6 +248,7 @@ local function addParticipantEntry(state: ArenaState, participant: any, record: 
 		WaitThread = nil,
 		Growing = false,
 		Bouncing = false,
+		CurrentScore = 0,
 		BounceTweens = {},
 	}
 
@@ -439,8 +441,35 @@ updateLeaderCrowns = function(state: ArenaState)
 		end
 		local score = if entry and type(entry.Participant.Score) == "number" then entry.Participant.Score else 0
 		local isLeader = highestScore > 0 and entry ~= nil and not entry.Left and score == highestScore
-		PillarFx.SetCrown(record.Part, isLeader, score)
+		local character = if entry and not entry.Left then getParticipantModel(entry.Participant) else nil
+		local head = if character then character:FindFirstChild("Head") else nil
+		if not head and character then head = character:FindFirstChild("HumanoidRootPart") end
+		PillarFx.SetCrown(record.Part, isLeader, score, if head and head:IsA("BasePart") then head else nil)
 	end
+end
+
+local function resolveEasingStyle(value: any, fallback: Enum.EasingStyle): Enum.EasingStyle
+	local ok, result = pcall(function()
+		if typeof(value) == "EnumItem" then return value end
+		if type(value) == "string" then return Enum.EasingStyle[value] end
+		return nil
+	end)
+	if ok and typeof(result) == "EnumItem" and result.EnumType == Enum.EasingStyle then
+		return result
+	end
+	return fallback
+end
+
+local function resolveEasingDirection(value: any, fallback: Enum.EasingDirection): Enum.EasingDirection
+	local ok, result = pcall(function()
+		if typeof(value) == "EnumItem" then return value end
+		if type(value) == "string" then return Enum.EasingDirection[value] end
+		return nil
+	end)
+	if ok and typeof(result) == "EnumItem" and result.EnumType == Enum.EasingDirection then
+		return result
+	end
+	return fallback
 end
 
 startBounce = function(entry: ParticipantState, targetHeight: number)
@@ -455,36 +484,33 @@ startBounce = function(entry: ParticipantState, targetHeight: number)
 	local state = entry.State :: ArenaState
 	local part = entry.Pillar.Part
 	local peakHeight = targetHeight + bounceHeight
-	local function heightGoals(height: number): {[string]: any}
+	local squashConfig = bounceConfig.SquashStretch or {}
+	local squashEnabled = squashConfig.Enabled == true
+	local stretchWidth = if squashEnabled then math.max(0.01, tonumber(squashConfig.StretchWidth) or 1.04) else 1
+	local squashWidth = if squashEnabled then math.max(0.01, tonumber(squashConfig.SquashWidth) or 0.96) else 1
+	local function goals(height: number, widthScale: number): {[string]: any}
 		return {
-			Size = Vector3.new(entry.Pillar.BaseSize.X, height, entry.Pillar.BaseSize.Z),
+			Size = Vector3.new(entry.Pillar.BaseSize.X * widthScale, height, entry.Pillar.BaseSize.Z * widthScale),
 			CFrame = CFrame.new(entry.Pillar.X, entry.Pillar.BottomY + height / 2, entry.Pillar.Z) * entry.Pillar.Rotation,
 		}
 	end
-	entry.Bouncing = true
-	state.PendingBounces += 1
-	debugPillarFx(string.format("bounce %s peak=%.3f final=%.3f", part.Name, peakHeight, targetHeight))
-	entry.AnimationConnection = part:GetPropertyChangedSignal("Size"):Connect(function()
-		if entry.Bouncing and not state.Cleaned and not entry.Left then
-			PillarService.PlaceCharacter(entry.Participant)
-		end
-	end)
-	local rise = TweenService:Create(
-		part,
-		TweenInfo.new(duration / 2, bounceConfig.RiseEasing or Enum.EasingStyle.Quad, Enum.EasingDirection.Out),
-		heightGoals(peakHeight)
-	)
-	table.insert(entry.BounceTweens, rise)
-	rise.Completed:Once(function(playbackState)
-		if playbackState ~= Enum.PlaybackState.Completed or state.Cleaned or entry.Left or not entry.Bouncing then return end
-		local settle = TweenService:Create(
-			part,
-			TweenInfo.new(duration / 2, bounceConfig.SettleEasing or Enum.EasingStyle.Quad, Enum.EasingDirection.In),
-			heightGoals(targetHeight)
-		)
-		table.insert(entry.BounceTweens, settle)
-		settle.Completed:Once(function(settleState)
-			if settleState ~= Enum.PlaybackState.Completed or state.Cleaned or entry.Left or not entry.Bouncing then return end
+	local function runPhase(phaseIndex: number)
+		if state.Cleaned or entry.Left or not entry.Bouncing then return end
+		local phaseTime = if phaseIndex == 3 then duration * 0.2 else duration * 0.4
+		local phaseGoals = if phaseIndex == 1 then goals(peakHeight, stretchWidth)
+			elseif phaseIndex == 2 then goals(targetHeight, squashWidth)
+			else goals(targetHeight, 1)
+		local phaseEasing = if phaseIndex == 2 then resolveEasingStyle(bounceConfig.SettleEasing, Enum.EasingStyle.Quad)
+			else resolveEasingStyle(bounceConfig.RiseEasing, Enum.EasingStyle.Quad)
+		local phaseDirection = if phaseIndex == 2 then Enum.EasingDirection.In else Enum.EasingDirection.Out
+		local tween = TweenService:Create(part, TweenInfo.new(phaseTime, phaseEasing, phaseDirection), phaseGoals)
+		table.insert(entry.BounceTweens, tween)
+		tween.Completed:Once(function(playbackState)
+			if playbackState ~= Enum.PlaybackState.Completed or state.Cleaned or entry.Left or not entry.Bouncing then return end
+			if phaseIndex < 3 then
+				runPhase(phaseIndex + 1)
+				return
+			end
 			setPillarHeight(entry.Pillar, targetHeight)
 			if entry.AnimationConnection then entry.AnimationConnection:Disconnect(); entry.AnimationConnection = nil end
 			table.clear(entry.BounceTweens)
@@ -496,9 +522,17 @@ startBounce = function(entry: ParticipantState, targetHeight: number)
 				updateLeaderCrowns(state)
 			end
 		end)
-		settle:Play()
+		tween:Play()
+	end
+	entry.Bouncing = true
+	state.PendingBounces += 1
+	debugPillarFx(string.format("bounce %s peak=%.3f final=%.3f duration=%.3f", part.Name, peakHeight, targetHeight, duration))
+	entry.AnimationConnection = part:GetPropertyChangedSignal("Size"):Connect(function()
+		if entry.Bouncing and not state.Cleaned and not entry.Left then
+			PillarService.PlaceCharacter(entry.Participant)
+		end
 	end)
-	rise:Play()
+	runPhase(1)
 end
 
 function PillarService.SetScore(participant: any, score: number, animate: boolean)
@@ -518,6 +552,8 @@ function PillarService.SetScore(participant: any, score: number, animate: boolea
 	end
 
 	local safeScore = Util.clamp(score, 0, Config.Pillars.MaxScore)
+	local scoreGain = math.abs(safeScore - entry.CurrentScore)
+	entry.CurrentScore = safeScore
 	local targetHeight = Util.clamp(
 		Config.Pillars.BaseHeight + safeScore * Config.Pillars.StudsPerPoint,
 		Config.Pillars.BaseHeight,
@@ -527,7 +563,15 @@ function PillarService.SetScore(participant: any, score: number, animate: boolea
 	disconnectAnimation(entry)
 
 	local startHeight = entry.Pillar.Part.Size.Y
-	local duration = math.max(0, Config.Pillars.GrowTime)
+	local growTime = math.max(0, tonumber(Config.Pillars.GrowTime) or 0)
+	local maxRound = math.max(0.001, tonumber(Config.Scoring.MaxRound) or 1)
+	local studsPerPoint = math.max(0, tonumber(Config.Pillars.StudsPerPoint) or 0)
+	local totalGainStuds = maxRound * studsPerPoint
+	local gainStuds = scoreGain * studsPerPoint
+	local gainFraction = if totalGainStuds > 0 then math.clamp(gainStuds / totalGainStuds, 0, 1) else 0
+	local minFraction = math.clamp(tonumber(Config.Pillars.GrowMinFraction) or 0, 0, 1)
+	if scoreGain > 0 then gainFraction = math.max(gainFraction, minFraction) end
+	local duration = math.min(growTime, growTime * gainFraction)
 	if not animate or duration == 0 or math.abs(targetHeight - startHeight) < 0.001 then
 		debugPillarFx(string.format(
 			"setscore noanim %s animate=%s start=%.3f target=%.3f",
@@ -538,6 +582,15 @@ function PillarService.SetScore(participant: any, score: number, animate: boolea
 		))
 		setPillarHeight(entry.Pillar, targetHeight)
 		PillarService.PlaceCharacter(participant)
+		if stateByParticipant[participant] == entry then
+			local state = entry.State :: ArenaState
+			if state.PendingGrowth == 0 and state.PendingBounces == 0 then
+				state.CrownUpdatePending = false
+				updateLeaderCrowns(state)
+			else
+				state.CrownUpdatePending = true
+			end
+		end
 		return
 	end
 
@@ -546,7 +599,7 @@ function PillarService.SetScore(participant: any, score: number, animate: boolea
 	state.PendingGrowth += 1
 	entry.Growing = true
 	if Config.PillarFx and Config.PillarFx.Enabled == true then
-		debugPillarFx(string.format("grow start %s from %.3f to %.3f", entry.Pillar.Part.Name, startHeight, targetHeight))
+		debugPillarFx(string.format("grow start %s from %.3f to %.3f duration=%.3f gain=%.3f", entry.Pillar.Part.Name, startHeight, targetHeight, duration, scoreGain))
 	end
 	PillarFx.StartGrow(entry.Pillar.Part)
 	entry.AnimationConnection = RunService.Heartbeat:Connect(function(deltaTime)
@@ -558,7 +611,13 @@ function PillarService.SetScore(participant: any, score: number, animate: boolea
 
 		elapsed += deltaTime
 		local rawAlpha = math.clamp(elapsed / duration, 0, 1)
-		local easedAlpha = TweenService:GetValue(rawAlpha, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
+		local easingStyle = resolveEasingStyle(Config.Pillars.GrowEasing, Enum.EasingStyle.Quad)
+		local easingDirection = resolveEasingDirection(Config.Pillars.GrowDirection, Enum.EasingDirection.Out)
+		local easingOk, easedResult = pcall(function()
+			return TweenService:GetValue(rawAlpha, easingStyle, easingDirection)
+		end)
+		local easedAlpha = if easingOk and type(easedResult) == "number" then easedResult
+			else TweenService:GetValue(rawAlpha, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
 		local currentHeight = startHeight + (targetHeight - startHeight) * easedAlpha
 		setPillarHeight(entry.Pillar, currentHeight)
 		PillarService.PlaceCharacter(participant)
@@ -595,6 +654,13 @@ function PillarService.MarkLeft(participant: any)
 	entry.Left = true
 	disconnectAnimation(entry)
 	PillarFx.SetCrown(entry.Pillar.Part, false)
+	local state = entry.State :: ArenaState
+	if state.PendingGrowth == 0 and state.PendingBounces == 0 then
+		state.CrownUpdatePending = false
+		updateLeaderCrowns(state)
+	else
+		state.CrownUpdatePending = true
+	end
 	cancelThread(entry.WaitThread)
 	entry.WaitThread = nil
 	if entry.CharacterAddedConnection then
