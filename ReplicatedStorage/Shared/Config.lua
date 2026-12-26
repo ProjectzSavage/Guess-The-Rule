@@ -358,6 +358,7 @@ Config.Debug = {
 	GuiHit = false,
 	Tutorial = false,
 	Countdown = false,
+	PillarFx = false,
 }
 
 Config.Countdown = {
@@ -380,6 +381,82 @@ Config.Pillars = {
 	HighlightDuration = 2,
 	WinnerColor = Color3.fromRGB(255, 215, 0),
 	LeftNameTagColor = Color3.fromRGB(145, 145, 145),
+}
+
+Config.PillarFx = {
+	Enabled = true,
+	ParticleTexture = "",
+	GrowDust = {
+		Enabled = true,
+		Rate = 40,
+		Color = Color3.fromRGB(190, 180, 165),
+		Size = 1.4,
+		Lifetime = { 0.5, 1.0 },
+		Speed = { 2, 5 },
+		SpreadAngle = Vector2.new(180, 180),
+		Acceleration = Vector3.new(0, 12, 0),
+		Transparency = { 0.1, 1 },
+	},
+	GrowSparks = {
+		Enabled = true,
+		Rate = 25,
+		Color = Color3.fromRGB(255, 214, 64),
+		Size = 0.5,
+		Lifetime = { 0.4, 0.8 },
+		Speed = { 5, 9 },
+		SpreadAngle = Vector2.new(35, 35),
+		Acceleration = Vector3.new(0, -10, 0),
+		Transparency = { 0, 0.15 },
+		RotSpeed = { -90, 90 },
+	},
+	Bounce = {
+		Enabled = true,
+		Height = 0.6,
+		Time = 0.35,
+		RiseEasing = Enum.EasingStyle.Quad,
+		SettleEasing = Enum.EasingStyle.Quad,
+	},
+	Landing = {
+		Enabled = true,
+		DustCount = 16,
+	},
+	Crown = {
+		Enabled = true,
+		Text = "👑",
+		ImageId = "",
+		Size = 48,
+		ExtraOffset = 1.5,
+		MaxDistance = 250,
+		TextColor = Color3.fromRGB(255, 214, 64),
+		TextStrokeColor = Color3.fromRGB(40, 30, 10),
+		TextStrokeTransparency = 0.15,
+		Font = Enum.Font.GothamBlack,
+		PopTime = 0.25,
+		PopEasing = Enum.EasingStyle.Back,
+	},
+	Confetti = {
+		Enabled = true,
+		Count = 70,
+		Duration = 3,
+		Rate = 0,
+		TopOffset = 1,
+		Colors = {
+			Color3.fromRGB(255, 214, 64),
+			Color3.fromRGB(255, 95, 95),
+			Color3.fromRGB(95, 200, 255),
+			Color3.fromRGB(120, 230, 140),
+			Color3.fromRGB(200, 130, 255),
+		},
+		Acceleration = Vector3.new(0, -45, 0),
+		Drag = 3,
+		Speed = { 12, 20 },
+		Size = 0.45,
+		SpreadAngle = Vector2.new(180, 180),
+		Lifetime = { 1.5, 2.5 },
+		Rotation = { 0, 360 },
+		RotSpeed = { -180, 180 },
+		Transparency = { 0, 0.1 },
+	},
 }
 
 Config.Bots = {

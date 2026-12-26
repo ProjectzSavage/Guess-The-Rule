@@ -9,6 +9,7 @@ local TweenService = game:GetService("TweenService")
 
 local Config = require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("Config"))
 local Util = require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("Util"))
+local PillarFx = require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("PillarFx"))
 
 local PillarService = {}
 local displayName = Config.Game.DisplayName
@@ -45,6 +46,9 @@ type ParticipantState = {
 	CharacterAddedConnection: RBXScriptConnection?,
 	AnimationConnection: RBXScriptConnection?,
 	WaitThread: thread?,
+	Growing: boolean,
+	Bouncing: boolean,
+	BounceTweens: {Tween},
 }
 
 type ArenaState = {
@@ -58,13 +62,22 @@ type ArenaState = {
 	HighlightTask: thread?,
 	HighlightToken: number,
 	Cleaned: boolean,
+	PendingGrowth: number,
 }
 
 local stateByModel: {[Model]: ArenaState} = {}
+local updateLeaderCrowns: (ArenaState) -> ()
+local startBounce: (ParticipantState, number) -> ()
 local stateByParticipant: {[any]: ParticipantState} = {}
 
 local function warnPillar(message: string)
 	warn(string.format("%s: %s", displayName, message))
+end
+
+local function debugPillarFx(message: string)
+	if Config.Debug and Config.Debug.PillarFx == true then
+		print("[PillarFx] " .. message)
+	end
 end
 
 local function getLabels(pillar: BasePart): (TextLabel?, TextLabel?)
@@ -137,6 +150,17 @@ local function disconnectAnimation(entry: ParticipantState)
 		entry.AnimationConnection:Disconnect()
 		entry.AnimationConnection = nil
 	end
+	if entry.Growing then
+		entry.Growing = false
+		PillarFx.StopGrow(entry.Pillar.Part)
+		local state = entry.State :: ArenaState
+		state.PendingGrowth = math.max(0, state.PendingGrowth - 1)
+	end
+	for _, tween in ipairs(entry.BounceTweens) do
+		tween:Cancel()
+	end
+	table.clear(entry.BounceTweens)
+	entry.Bouncing = false
 end
 
 local function getParticipantModel(participant: any): Model?
@@ -220,6 +244,9 @@ local function addParticipantEntry(state: ArenaState, participant: any, record: 
 		CharacterAddedConnection = nil,
 		AnimationConnection = nil,
 		WaitThread = nil,
+		Growing = false,
+		Bouncing = false,
+		BounceTweens = {},
 	}
 
 	table.insert(state.Entries, entry)
@@ -299,7 +326,11 @@ local function cleanupArenaState(state: ArenaState)
 	end
 	table.clear(state.AnchoredRoots)
 
+	local fxCreated = 0
 	for _, record in ipairs(state.Pillars) do
+		local createdCount = record.Part:GetAttribute("PillarFxCreatedCount")
+		if type(createdCount) == "number" then fxCreated += createdCount end
+		PillarFx.Clear(record.Part)
 		if record.Part.Parent then
 			setPillarHeight(record, Config.Pillars.BaseHeight)
 			setLabels(record, "", "0")
@@ -313,6 +344,16 @@ local function cleanupArenaState(state: ArenaState)
 	end
 
 	stateByModel[state.Arena.Model] = nil
+	if Config.Debug and Config.Debug.PillarFx == true then
+		local leftover = 0
+		for _, record in ipairs(state.Pillars) do
+			for _, descendant in ipairs(record.Part:GetDescendants()) do
+				if descendant:GetAttribute("PillarFx") == true then leftover += 1 end
+			end
+		end
+		print(string.format("[PillarFx] cleanup created=%d", fxCreated))
+		print(string.format("[PillarFx] cleanup leftover=%d", leftover))
+	end
 end
 
 function PillarService.Setup(arena: ArenaData, participants: {any})
@@ -332,10 +373,12 @@ function PillarService.Setup(arena: ArenaData, participants: {any})
 		HighlightTask = nil,
 		HighlightToken = 0,
 		Cleaned = false,
+		PendingGrowth = 0,
 	}
 
 	for _, pillar in ipairs(arena.Pillars) do
 		if pillar and pillar:IsA("BasePart") then
+			PillarFx.Clear(pillar)
 			pillar.Anchored = true
 			local record = makePillarRecord(pillar)
 			table.insert(state.Pillars, record)
@@ -374,6 +417,78 @@ end
 Absolute height examples using the configured scale:
 0 points = 4 studs, 100 points ≈ 7.714 studs, and 700 points = 30 studs.
 ]]
+updateLeaderCrowns = function(state: ArenaState)
+	if state.Cleaned then return end
+	local highestScore = 0
+	for _, entry in ipairs(state.Entries) do
+		local score = if type(entry.Participant.Score) == "number" then entry.Participant.Score else 0
+		if not entry.Left and entry.Pillar.Part.Parent and score > highestScore then
+			highestScore = score
+		end
+	end
+	for _, record in ipairs(state.Pillars) do
+		local entry: ParticipantState? = nil
+		for _, candidate in ipairs(state.Entries) do
+			if candidate.Pillar == record then entry = candidate; break end
+		end
+		local score = if entry and type(entry.Participant.Score) == "number" then entry.Participant.Score else 0
+		local isLeader = highestScore > 0 and entry ~= nil and not entry.Left and score == highestScore
+		PillarFx.SetCrown(record.Part, isLeader, score)
+	end
+end
+
+startBounce = function(entry: ParticipantState, targetHeight: number)
+	local config = Config.PillarFx
+	local bounceConfig = config and config.Bounce
+	if not config or config.Enabled ~= true or not bounceConfig or bounceConfig.Enabled ~= true then return end
+	local requestedTime = math.max(0, tonumber(bounceConfig.Time) or 0)
+	local growHoldCap = math.max(0, (tonumber(Config.Timing.GrowHold) or 0) - 0.2)
+	local duration = math.min(requestedTime, growHoldCap)
+	local bounceHeight = math.max(0, tonumber(bounceConfig.Height) or 0)
+	if duration <= 0 or bounceHeight <= 0 then return end
+	local state = entry.State :: ArenaState
+	local part = entry.Pillar.Part
+	local peakHeight = targetHeight + bounceHeight
+	local function heightGoals(height: number): {[string]: any}
+		return {
+			Size = Vector3.new(entry.Pillar.BaseSize.X, height, entry.Pillar.BaseSize.Z),
+			CFrame = CFrame.new(entry.Pillar.X, entry.Pillar.BottomY + height / 2, entry.Pillar.Z) * entry.Pillar.Rotation,
+		}
+	end
+	entry.Bouncing = true
+	debugPillarFx(string.format("bounce %s peak=%.3f final=%.3f", part.Name, peakHeight, targetHeight))
+	entry.AnimationConnection = part:GetPropertyChangedSignal("Size"):Connect(function()
+		if entry.Bouncing and not state.Cleaned and not entry.Left then
+			PillarService.PlaceCharacter(entry.Participant)
+		end
+	end)
+	local rise = TweenService:Create(
+		part,
+		TweenInfo.new(duration / 2, bounceConfig.RiseEasing or Enum.EasingStyle.Quad, Enum.EasingDirection.Out),
+		heightGoals(peakHeight)
+	)
+	table.insert(entry.BounceTweens, rise)
+	rise.Completed:Once(function(playbackState)
+		if playbackState ~= Enum.PlaybackState.Completed or state.Cleaned or entry.Left or not entry.Bouncing then return end
+		local settle = TweenService:Create(
+			part,
+			TweenInfo.new(duration / 2, bounceConfig.SettleEasing or Enum.EasingStyle.Quad, Enum.EasingDirection.In),
+			heightGoals(targetHeight)
+		)
+		table.insert(entry.BounceTweens, settle)
+		settle.Completed:Once(function(settleState)
+			if settleState ~= Enum.PlaybackState.Completed or state.Cleaned or entry.Left or not entry.Bouncing then return end
+			setPillarHeight(entry.Pillar, targetHeight)
+			if entry.AnimationConnection then entry.AnimationConnection:Disconnect(); entry.AnimationConnection = nil end
+			table.clear(entry.BounceTweens)
+			entry.Bouncing = false
+			PillarService.PlaceCharacter(entry.Participant)
+		end)
+		settle:Play()
+	end)
+	rise:Play()
+end
+
 function PillarService.SetScore(participant: any, score: number, animate: boolean)
 	local entry = stateByParticipant[participant]
 	if not entry or entry.Left or entry.Pillar.Part.Parent == nil then
@@ -398,6 +513,13 @@ function PillarService.SetScore(participant: any, score: number, animate: boolea
 	end
 
 	local elapsed = 0
+	local state = entry.State :: ArenaState
+	state.PendingGrowth += 1
+	entry.Growing = true
+	PillarFx.StartGrow(entry.Pillar.Part)
+	if Config.PillarFx and Config.PillarFx.Enabled == true then
+		debugPillarFx(string.format("grow start %s from %.3f to %.3f", entry.Pillar.Part.Name, startHeight, targetHeight))
+	end
 	entry.AnimationConnection = RunService.Heartbeat:Connect(function(deltaTime)
 		local state = entry.State :: ArenaState
 		if state.Cleaned or entry.Left or not entry.Pillar.Part.Parent then
@@ -414,8 +536,16 @@ function PillarService.SetScore(participant: any, score: number, animate: boolea
 
 		if rawAlpha >= 1 then
 			setPillarHeight(entry.Pillar, targetHeight)
-			disconnectAnimation(entry)
+			if entry.AnimationConnection then entry.AnimationConnection:Disconnect(); entry.AnimationConnection = nil end
+			if entry.Growing then
+				entry.Growing = false
+				state.PendingGrowth = math.max(0, state.PendingGrowth - 1)
+			end
+			PillarFx.StopGrow(entry.Pillar.Part)
+			PillarFx.Landed(entry.Pillar.Part)
 			PillarService.PlaceCharacter(participant)
+			startBounce(entry, targetHeight)
+			if state.PendingGrowth == 0 then updateLeaderCrowns(state) end
 		end
 	end)
 end
@@ -428,6 +558,7 @@ function PillarService.MarkLeft(participant: any)
 
 	entry.Left = true
 	disconnectAnimation(entry)
+	PillarFx.SetCrown(entry.Pillar.Part, false)
 	cancelThread(entry.WaitThread)
 	entry.WaitThread = nil
 	if entry.CharacterAddedConnection then
@@ -481,10 +612,11 @@ function PillarService.HighlightWinners(participants: {any})
 			local score = if type(participant.Score) == "number" then participant.Score else 0
 			local entry = stateByParticipant[participant]
 			if score == highestScore and entry and not entry.Left and entry.State == state and entry.Pillar.Part.Parent then
+				PillarFx.Confetti(entry.Pillar.Part)
 				entry.Pillar.Part.Material = Enum.Material.Neon
 				entry.Pillar.Part.Color = Config.Pillars.WinnerColor
 				for _, descendant in ipairs(entry.Pillar.Part:GetDescendants()) do
-					if descendant:IsA("ParticleEmitter") then
+					if descendant:IsA("ParticleEmitter") and descendant:GetAttribute("PillarFx") ~= true then
 						state.HighlightEmitters[descendant] = descendant.Enabled
 						descendant.Enabled = true
 					end
@@ -510,8 +642,14 @@ function PillarService.Cleanup(arena: ArenaData, _participants: {any})
 		return
 	end
 
+	local fxCreated = 0
+	local fxPillars = {}
 	for _, pillar in ipairs(arena.Pillars or {}) do
 		if pillar and pillar:IsA("BasePart") then
+			local createdCount = pillar:GetAttribute("PillarFxCreatedCount")
+			if type(createdCount) == "number" then fxCreated += createdCount end
+			table.insert(fxPillars, pillar)
+			PillarFx.Clear(pillar)
 			local bottomY = pillar.Position.Y - pillar.Size.Y / 2
 			local rotation = pillar.CFrame.Rotation
 			pillar.Anchored = true
@@ -527,6 +665,16 @@ function PillarService.Cleanup(arena: ArenaData, _participants: {any})
 		end
 	end
 
+	if Config.Debug and Config.Debug.PillarFx == true then
+		local leftover = 0
+		for _, pillar in ipairs(fxPillars) do
+			for _, descendant in ipairs(pillar:GetDescendants()) do
+				if descendant:GetAttribute("PillarFx") == true then leftover += 1 end
+			end
+		end
+		print(string.format("[PillarFx] cleanup created=%d", fxCreated))
+		print(string.format("[PillarFx] cleanup leftover=%d", leftover))
+	end
 	for _, participant in ipairs(_participants) do
 		local model = getParticipantModel(participant)
 		local root = if model then model:FindFirstChild("HumanoidRootPart") else nil
