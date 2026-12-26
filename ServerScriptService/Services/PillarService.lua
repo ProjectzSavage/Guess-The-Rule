@@ -412,6 +412,9 @@ function PillarService.Setup(arena: ArenaData, participants: {any})
 		end
 		addParticipantEntry(state, participant, record)
 	end
+	if Config.Debug and Config.Debug.PillarFx == true then
+		print(string.format("[PillarFx] setup pillars=%d participants=%d", #state.Pillars, #participants))
+	end
 end
 
 function PillarService.PlaceCharacter(participant: any)
@@ -505,7 +508,17 @@ end
 
 function PillarService.SetScore(participant: any, score: number, animate: boolean)
 	local entry = stateByParticipant[participant]
-	if not entry or entry.Left or entry.Pillar.Part.Parent == nil then
+	local participantName = if participant and participant.Name ~= nil then tostring(participant.Name) else "unknown"
+	if not entry then
+		debugPillarFx("setscore early no entry " .. participantName)
+		return
+	end
+	if entry.Left then
+		debugPillarFx("setscore early left " .. participantName)
+		return
+	end
+	if entry.Pillar.Part.Parent == nil then
+		debugPillarFx("setscore early no parent " .. participantName)
 		return
 	end
 
@@ -521,6 +534,13 @@ function PillarService.SetScore(participant: any, score: number, animate: boolea
 	local startHeight = entry.Pillar.Part.Size.Y
 	local duration = math.max(0, Config.Pillars.GrowTime)
 	if not animate or duration == 0 or math.abs(targetHeight - startHeight) < 0.001 then
+		debugPillarFx(string.format(
+			"setscore noanim %s animate=%s start=%.3f target=%.3f",
+			participantName,
+			tostring(animate),
+			startHeight,
+			targetHeight
+		))
 		setPillarHeight(entry.Pillar, targetHeight)
 		PillarService.PlaceCharacter(participant)
 		return
@@ -530,10 +550,10 @@ function PillarService.SetScore(participant: any, score: number, animate: boolea
 	local state = entry.State :: ArenaState
 	state.PendingGrowth += 1
 	entry.Growing = true
-	PillarFx.StartGrow(entry.Pillar.Part)
 	if Config.PillarFx and Config.PillarFx.Enabled == true then
 		debugPillarFx(string.format("grow start %s from %.3f to %.3f", entry.Pillar.Part.Name, startHeight, targetHeight))
 	end
+	PillarFx.StartGrow(entry.Pillar.Part)
 	entry.AnimationConnection = RunService.Heartbeat:Connect(function(deltaTime)
 		local state = entry.State :: ArenaState
 		if state.Cleaned or entry.Left or not entry.Pillar.Part.Parent then
@@ -610,6 +630,17 @@ function PillarService.HighlightWinners(participants: {any})
 			highestScore = score
 		end
 	end
+	local winnerCount = 0
+	if highestScore ~= nil then
+		for _, participant in ipairs(participants) do
+			local entry = stateByParticipant[participant]
+			local score = if type(participant.Score) == "number" then participant.Score else 0
+			if entry and not entry.Left and score == highestScore then
+				winnerCount += 1
+			end
+		end
+	end
+	debugPillarFx(string.format("highlight winners count=%d", winnerCount))
 	if highestScore == nil then
 		return
 	end
@@ -705,6 +736,10 @@ function PillarService.Cleanup(arena: ArenaData, _participants: {any})
 		participant.PillarIndex = nil
 		stateByParticipant[participant] = nil
 	end
+end
+
+if Config.Debug and Config.Debug.PillarFx == true then
+	print("[PillarFx] PillarService loaded")
 end
 
 return PillarService

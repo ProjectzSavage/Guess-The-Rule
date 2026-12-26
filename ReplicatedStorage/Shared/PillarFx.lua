@@ -281,8 +281,9 @@ function PillarFx.SetCrown(pillar: Instance, on: boolean, score: number?)
 		if on then
 			if hasFxCrown then
 				local offset, offsetY = crownOffset(part, crownConfig)
-				(existing :: BillboardGui).StudsOffset = offset
-				(existing :: BillboardGui).AlwaysOnTop = true
+				local crown = existing :: BillboardGui
+				crown.StudsOffset = offset
+				crown.AlwaysOnTop = true
 				debugFx(string.format("crown refresh %s offsetY=%.3f", part.Name, offsetY))
 			else
 				local _, mode, offsetY = makeCrown(part)
@@ -359,6 +360,10 @@ function PillarFx.Clear(pillar: Instance)
 		pcall(function() part:SetAttribute("PillarFxCreatedCount", nil) end)
 		if removedCount > 0 then debugFx("clear " .. part.Name) end
 	end)
+end
+
+if Config.Debug and Config.Debug.PillarFx == true then
+	print("[PillarFx] module loaded")
 end
 
 return PillarFx
