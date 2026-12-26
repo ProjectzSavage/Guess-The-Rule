@@ -1,7 +1,3 @@
--- SCRIPT NAME: Rules
--- SCRIPT TYPE: ModuleScript
--- EXACT LOCATION: ServerStorage.Content.Rules
-
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local Config = require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("Config"))
 local Cards = require(script.Parent:WaitForChild("Cards"))
@@ -115,8 +111,6 @@ if #Rules.List < 30 then
 end
 if Rules.ById.practice_wheels then
 	Rules.ById.practice_wheels.practiceOnly = true
-else
-	warn(string.format("%s: required practice rule practice_wheels is missing", displayName))
 end
 
 for _, rule in ipairs(Rules.List) do

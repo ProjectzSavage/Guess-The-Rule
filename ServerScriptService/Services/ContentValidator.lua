@@ -1,8 +1,3 @@
--- SCRIPT NAME: ContentValidator
--- SCRIPT TYPE: ModuleScript
--- EXACT LOCATION: ServerScriptService.Services.ContentValidator
---!strict
-
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local ServerStorage = game:GetService("ServerStorage")
 local Workspace = game:GetService("Workspace")
@@ -180,12 +175,6 @@ local function validateRuleSupply()
 		warnContent(string.format("only %d rules meet round-supply requirements for %d scored rounds", rulesWithSupply, Config.Game.TotalRounds))
 	end
 
-	local practiceRule = Rules.ById.practice_wheels
-	if not practiceRule then
-		warnContent("required practice rule practice_wheels is missing")
-	elseif practiceRule.practiceOnly ~= true or practiceRule.text ~= "Has wheels" then
-		warnContent("practice_wheels must be practiceOnly and use the fixed text Has wheels")
-	end
 end
 
 local function validateArenas(): number

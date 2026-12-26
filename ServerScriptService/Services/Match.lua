@@ -124,15 +124,6 @@ local function allHumanRulesResolved(self: any): boolean
 	return true
 end
 
-local function allHumansSkippedPractice(self: any): boolean
-	for player in pairs(self.ActiveHumans) do
-		if self.PracticeSkipped[player] ~= true then
-			return false
-		end
-	end
-	return true
-end
-
 local function allHumansChosePlayAgain(self: any): boolean
 	for player in pairs(self.ActiveHumans) do
 		if self.PlayAgainChoices[player] == nil then
@@ -161,11 +152,12 @@ end
 local function getPickProgress(self: any): (number, number)
 	local locked = 0
 	local total = 0
-	for player in pairs(self.ActiveHumans) do
-		total += 1
-		local participant = self.ParticipantByPlayer[player]
-		if participant and participant.LockedCardId ~= nil then
-			locked += 1
+	for _, participant in ipairs(self.Participants) do
+		if participant.Left ~= true then
+			total += 1
+			if participant.LockedCardId ~= nil then
+				locked += 1
+			end
 		end
 	end
 	return locked, total
@@ -270,31 +262,31 @@ local function startBotsChoosingRule(self: any, round: any, token: number, ruleE
 	end
 end
 
-local function enterRound(self: any, roundIndex: number, isPractice: boolean): boolean
+local function enterRound(self: any, roundIndex: number): boolean
 	if self.Aborted or #self.Participants == 0 then
 		return false
 	end
-	resetRoundChoices(self)
-	local round = RoundBuilder.Build(self.UsedRuleIds, isPractice)
-	if not isPractice then
-		self.UsedRuleIds[round.ruleId] = true
+	if Config.Debug.Round == true then
+		print(string.format("[Round] server round=%d start", roundIndex))
 	end
+	resetRoundChoices(self)
+	local round = RoundBuilder.Build(self.UsedRuleIds, false)
+	self.UsedRuleIds[round.ruleId] = true
 	self.CurrentRound = round
-	self.CurrentIsPractice = isPractice
 	local gridIds, gridCardDtos = buildGridLookup(round)
 	self.CurrentGridIds = gridIds
 	self.CurrentGridCardDtos = gridCardDtos
 
 	local roundStartTime = now()
 	local introEndsAt = roundStartTime + Config.Timing.RoundIntro
-	local pickEndsAt = introEndsAt + Config.Timing.PickTime + (if isPractice then Config.Timing.PracticePickBonus else 0)
+	local pickEndsAt = introEndsAt + Config.Timing.PickTime
 	self.IntroEndsAt = introEndsAt
 	self.PickEndsAt = pickEndsAt
 	local introToken = setPhase(self, "Intro")
 	sendToHumans(self, "RoundStart", {
-		round = if isPractice then 0 else roundIndex,
+		round = roundIndex,
 		totalRounds = Config.Game.TotalRounds,
-		isPractice = isPractice,
+		isPractice = false,
 		green = round.green,
 		red = round.red,
 		grid = round.grid,
@@ -343,66 +335,54 @@ local function enterRound(self: any, roundIndex: number, isPractice: boolean): b
 	for _, participant in ipairs(self.Participants) do
 		previousScores[participant] = if type(participant.Score) == "number" then participant.Score else 0
 	end
-	local resolution = ScoringService.Resolve(round, self.Participants, isPractice)
+	local resolution = ScoringService.Resolve(round, self.Participants)
 	local changedParticipants = {}
-	if not isPractice then
-		for _, participant in ipairs(self.Participants) do
-			if participant.Score ~= previousScores[participant] then
-				table.insert(changedParticipants, participant)
-			end
+	for _, participant in ipairs(self.Participants) do
+		if participant.Score ~= previousScores[participant] then
+			table.insert(changedParticipants, participant)
 		end
 	end
 	local revealEndsAt = now() + Config.Timing.RevealTime
-	local revealPhase = if isPractice then "PracticeReveal" else "Reveal"
-	local revealToken = setPhase(self, revealPhase)
+	local revealToken = setPhase(self, "Reveal")
 	sendToHumans(self, "RoundReveal", {
-		round = if isPractice then 0 else roundIndex,
-		isPractice = isPractice,
+		round = roundIndex,
+		isPractice = false,
 		ruleText = round.ruleText,
 		correctOptionId = round.correctOptionId,
 		results = resolution.results,
 		endsAt = revealEndsAt,
 	})
 
-	if isPractice then
-		waitForCondition(self, revealToken, revealEndsAt, function()
-			return allHumansSkippedPractice(self)
-		end)
-		if self.Aborted or self.PhaseToken ~= revealToken then
+	waitForTimestamp(self, revealToken, revealEndsAt)
+	if self.Aborted or self.PhaseToken ~= revealToken then
+		return false
+	end
+	if #changedParticipants > 0 then
+		if Config.Debug.Round == true then
+			print(string.format("[Round] server grow setscore animate=true changed=%d", #changedParticipants))
+		end
+		local guiCloseToken = setPhase(self, "GuiClose")
+		waitForTimestamp(self, guiCloseToken, now() + Config.Timing.GuiCloseTime)
+		if self.Aborted or self.PhaseToken ~= guiCloseToken then
 			return false
 		end
-		for _, player in ipairs(self.HumanPlayers) do
-			self.MarkPracticeSeen(player.UserId)
+
+		local growToken = setPhase(self, "Grow")
+		sendScoreUpdate(self)
+		for _, participant in ipairs(changedParticipants) do
+			if not self.Aborted and self.PhaseToken == growToken then
+				PillarService.SetScore(participant, participant.Score, true)
+			end
 		end
-	else
-		waitForTimestamp(self, revealToken, revealEndsAt)
-		if self.Aborted or self.PhaseToken ~= revealToken then
+		waitForTimestamp(self, growToken, now() + Config.Pillars.GrowTime)
+		if self.Aborted or self.PhaseToken ~= growToken then
 			return false
 		end
-		if #changedParticipants > 0 then
-			local guiCloseToken = setPhase(self, "GuiClose")
-			waitForTimestamp(self, guiCloseToken, now() + Config.Timing.GuiCloseTime)
-			if self.Aborted or self.PhaseToken ~= guiCloseToken then
-				return false
-			end
 
-			local growToken = setPhase(self, "Grow")
-			sendScoreUpdate(self)
-			for _, participant in ipairs(changedParticipants) do
-				if not self.Aborted and self.PhaseToken == growToken then
-					PillarService.SetScore(participant, participant.Score, true)
-				end
-			end
-			waitForTimestamp(self, growToken, now() + Config.Pillars.GrowTime)
-			if self.Aborted or self.PhaseToken ~= growToken then
-				return false
-			end
-
-			local holdToken = setPhase(self, "Hold")
-			waitForTimestamp(self, holdToken, now() + Config.Timing.GrowHold)
-			if self.Aborted or self.PhaseToken ~= holdToken then
-				return false
-			end
+		local holdToken = setPhase(self, "Hold")
+		waitForTimestamp(self, holdToken, now() + Config.Timing.GrowHold)
+		if self.Aborted or self.PhaseToken ~= holdToken then
+			return false
 		end
 	end
 	setPhase(self, "BetweenRounds")
@@ -415,9 +395,6 @@ function Match.new(config: any): any
 		Players = table.clone(config.players),
 		BotCount = config.botCount,
 		Arena = config.arena,
-		RunPractice = config.runPractice == true,
-		IsPracticeSeen = config.isPracticeSeen or function(_userId: number): boolean return false end,
-		MarkPracticeSeen = config.markPracticeSeen or function(_userId: number) end,
 		Phase = "Created",
 		PhaseToken = 0,
 		Aborted = false,
@@ -428,7 +405,6 @@ function Match.new(config: any): any
 		HumanPlayers = {},
 		ActiveHumans = {},
 		ParticipantByPlayer = {},
-		PracticeSkipped = {},
 		PlayAgainChoices = {},
 		UsedRuleIds = {},
 		ScheduledThreads = {},
@@ -456,7 +432,6 @@ function Match.new(config: any): any
 			table.insert(self.HumanPlayers, player)
 			self.ActiveHumans[player] = true
 			self.ParticipantByPlayer[player] = participant
-			self.PracticeSkipped[player] = self.IsPracticeSeen(player.UserId)
 		end
 	end
 	return setmetatable(self, Match)
@@ -538,15 +513,8 @@ function Match:HandleSubmitRule(player: Player, optionId: string)
 	})
 end
 
-function Match:HandleSkipPractice(player: Player)
-	if self.Phase ~= "PracticeReveal" or not activePlayer(self, player) then
-		return
-	end
-	if self.PracticeSkipped[player] == true then
-		return
-	end
-	self.PracticeSkipped[player] = true
-	self.MarkPracticeSeen(player.UserId)
+function Match:HandleSkipPractice(_player: Player)
+	return
 end
 
 function Match:HandlePlayAgain(player: Player, choice: string)
@@ -581,14 +549,11 @@ function Match:Run(): {[Player]: PlayAgainChoice}
 	sendMatchStarted(self)
 	sendScoreUpdate(self)
 
-	if self.RunPractice and not self.Aborted then
-		enterRound(self, 0, true)
-	end
 	for roundIndex = 1, Config.Game.TotalRounds do
 		if self.Aborted then
 			break
 		end
-		if not enterRound(self, roundIndex, false) then
+		if not enterRound(self, roundIndex) then
 			break
 		end
 	end

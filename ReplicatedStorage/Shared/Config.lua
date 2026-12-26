@@ -26,7 +26,6 @@ Config.Timing = {
 	RuleTime = 12,
 	RevealTime = 9,
 	PodiumTime = 20,
-	PracticePickBonus = 10,
 	ArenaRetryInterval = 2,
 	ArenaAcquireTimeout = 20,
 	GuiCloseTime = 0.6,
@@ -219,7 +218,6 @@ Config.UI = {
 		RevealScreen = "Pop",
 		PodiumScreen = "Pop",
 		Toast = "SlideDown",
-		SkipPracticeButton = "Pop",
 		TutorialPrompt = "Pop",
 		TutorialConfirm = "Pop",
 		TutorialCoach = "SlideUp",
@@ -359,6 +357,7 @@ Config.Debug = {
 	Tutorial = false,
 	Countdown = false,
 	PillarFx = false,
+	Round = false,
 }
 
 Config.Countdown = {

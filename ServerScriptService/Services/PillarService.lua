@@ -1,8 +1,3 @@
--- SCRIPT NAME: PillarService
--- SCRIPT TYPE: ModuleScript
--- EXACT LOCATION: ServerScriptService.Services.PillarService
---!strict
-
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
 local TweenService = game:GetService("TweenService")

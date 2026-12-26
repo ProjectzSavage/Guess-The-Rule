@@ -341,7 +341,7 @@ function UIController.SetState(name: string, immediate: boolean?): boolean
 	gui.Enabled = true
 	for _, screenName in ipairs(configuredScreenNames()) do
 		if tutorialOwnedScreens[screenName] then continue end
-		if (screenName == "Toast" or screenName == "SkipPracticeButton") and name ~= "Grow" then
+		if screenName == "Toast" and name ~= "Grow" then
 			continue
 		end
 		local frame = findFrame(screenName)
@@ -363,14 +363,6 @@ function UIController.SetState(name: string, immediate: boolean?): boolean
 		end
 	end
 
-	local skipButton = findFrame("SkipPracticeButton")
-	if skipButton and name ~= "Reveal" then
-		if uiAnimator and type(uiAnimator.Close) == "function" then
-			uiAnimator.Close(skipButton, immediate == true)
-		else
-			skipButton.Visible = false
-		end
-	end
 	screenState = name
 	if hasOpen then playSound("Open") end
 	if hasClose then playSound("Close") end
@@ -426,10 +418,10 @@ function UIController.Show(name: string)
 		return
 	end
 	local wasVisible = frame.Visible
-	if name ~= "Toast" and name ~= "SkipPracticeButton" then
+	if name ~= "Toast" then
 		for _, otherName in ipairs(configuredScreenNames()) do
 			if tutorialOwnedScreens[otherName] then continue end
-			if otherName ~= name and otherName ~= "Toast" and otherName ~= "SkipPracticeButton" then
+			if otherName ~= name and otherName ~= "Toast" then
 				local other = findFrame(otherName)
 				if other then
 					if uiAnimator and type(uiAnimator.Close) == "function" then uiAnimator.Close(other) else other.Visible = false end
@@ -524,8 +516,6 @@ function UIController.OnMatchStarted(payload: {[string]: any})
 		setText({ "RoundLabel" }, Config.Tutorial.Text.RoundLabel)
 		local timerLabel = findNamed(gui, { "TimerLabel", "MatchTimer", "CountdownLabel" })
 		if timerLabel and timerLabel:IsA("GuiObject") then timerLabel.Visible = false end
-		local practiceBanner = findNamed(gui, { "PracticeBanner" })
-		if practiceBanner and practiceBanner:IsA("GuiObject") then practiceBanner.Visible = false end
 	end
 	playSound("Click")
 end
@@ -536,17 +526,7 @@ function UIController.OnRoundReveal(payload: {[string]: any})
 	if UIController.IsTutorial() then
 		local timerLabel = findNamed(gui, { "TimerLabel", "MatchTimer", "CountdownLabel" })
 		if timerLabel and timerLabel:IsA("GuiObject") then timerLabel.Visible = false end
-		local skipPracticeButton = findFrame("SkipPracticeButton")
-		if skipPracticeButton then skipPracticeButton.Visible = false end
 		return
-	end
-	local skipPracticeButton = findFrame("SkipPracticeButton")
-	if skipPracticeButton then
-		if payload.isPractice == true and uiAnimator and type(uiAnimator.Open) == "function" then
-			uiAnimator.Open(skipPracticeButton)
-		elseif payload.isPractice ~= true and uiAnimator and type(uiAnimator.Close) == "function" then
-			uiAnimator.Close(skipPracticeButton)
-		end
 	end
 	if type(payload.endsAt) == "number" then
 		local label = findNamed(gui, { "TimerLabel", "MatchTimer", "CountdownLabel" })

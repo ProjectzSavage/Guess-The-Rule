@@ -22,10 +22,7 @@ local activeLegendarySparkle: GuiObject? = nil
 local animationToken = 0
 local revealToken = 0
 local legendaryLoopToken = 0
-local skipSent = false
 local localParticipantId: string? = nil
-local currentIsPractice = false
-local closeSkipButton: (() -> ())? = nil
 local growTransitionToken = 0
 local growTransitionThread: thread? = nil
 
@@ -52,7 +49,6 @@ local function scheduleGrowTransition(endsAt: number)
 	local scheduled = task.delay(delaySeconds, function()
 		if token ~= growTransitionToken then return end
 		growTransitionThread = nil
-		if closeSkipButton then closeSkipButton() end
 		if uiController and type(uiController.SetState) == "function" then
 			uiController.SetState("Grow")
 		end
@@ -216,7 +212,7 @@ local function clearResultRows()
 	table.clear(resultRows)
 end
 
-local function makeResultRow(result: {[string]: any}, index: number, practice: boolean)
+local function makeResultRow(result: {[string]: any}, index: number)
 	local template = findRevealElement({ "ResultRowTemplate" }) or findNamed(gui, { "ResultRowTemplate" })
 	local container = findRevealElement({ "ResultsList" })
 	if not template or not template:IsA("GuiObject") or not container then return end
@@ -264,11 +260,11 @@ local function makeResultRow(result: {[string]: any}, index: number, practice: b
 	end
 	local pointsLabel = findNamed(row, { "PointsLabel", "ResultPointsLabel" })
 	if pointsLabel and (pointsLabel:IsA("TextLabel") or pointsLabel:IsA("TextButton")) then
-		pointsLabel.Text = if practice then "0 POINTS" else string.format("+%d", tonumber(result.points) or 0)
+		pointsLabel.Text = string.format("+%d", tonumber(result.points) or 0)
 	end
 end
 
-local function populateResults(results: any, practice: boolean)
+local function populateResults(results: any)
 	clearResultRows()
 	local list = findRevealElement({ "ResultsList" })
 	if list then
@@ -284,7 +280,7 @@ local function populateResults(results: any, practice: boolean)
 		return tostring(left.name or "") < tostring(right.name or "")
 	end)
 	for index, result in ipairs(sorted) do
-		if type(result) == "table" then makeResultRow(result, index, practice) end
+		if type(result) == "table" then makeResultRow(result, index) end
 	end
 	UIAnimator.Stagger(resultRows :: {Instance})
 end
@@ -371,10 +367,6 @@ local function runRevealSteps(payload: {[string]: any}, token: number)
 	if pointsLabel and (pointsLabel:IsA("TextLabel") or pointsLabel:IsA("TextButton")) then
 		pointsLabel.Visible = true
 		track(pointsLabel)
-		if payload.isPractice == true then
-			UIAnimator.FadeText(pointsLabel, "PRACTICE - no points")
-			return
-		end
 		local points = tonumber(result.points) or hypotheticalTotal
 		UIAnimator.CountUp(pointsLabel, 0, points, function(value: number): string
 			local count = math.floor(value)
@@ -389,35 +381,6 @@ local function runRevealSteps(payload: {[string]: any}, token: number)
 	end
 end
 
-closeSkipButton = function()
-	local button = findRevealElement({ "SkipPracticeButton" })
-	if button and button:IsA("GuiButton") then
-		button.Active = false
-		UIAnimator.Close(button)
-	end
-end
-
-local function sendSkipPractice(button: GuiButton)
-	if skipSent or not currentIsPractice then return end
-	if not uiController or type(uiController.Send) ~= "function" then
-		warn(string.format("%s: UIController.Send is unavailable for SkipPractice", Config.Game.DisplayName))
-		return
-	end
-	skipSent = true
-	if button:IsA("TextButton") then button.Text = "Waiting…" end
-	button.Active = false
-	button.AutoButtonColor = false
-	uiController.Send("SkipPractice")
-	UIAnimator.Close(button)
-end
-
-local function bindSkipButton()
-	local button = findRevealElement({ "SkipPracticeButton" })
-	if not button or not button:IsA("GuiButton") then return end
-	UIAnimator.BindButton(button)
-	table.insert(connections, button.Activated:Connect(function() sendSkipPractice(button) end))
-end
-
 local function clearRevealScreen()
 	stopLegendaryLoop()
 	setVisible({ "RevealScreen" }, false)
@@ -425,9 +388,6 @@ local function clearRevealScreen()
 	setVisible({ "RarityBadge", "RarityLabel", "ResultRarity" }, false)
 	setVisible({ "RuleBadge", "RuleResultLabel", "RuleCorrectness" }, false)
 	setVisible({ "PointsLabel", "RoundPoints" }, false)
-	closeSkipButton()
-	local skipButton = findRevealElement({ "SkipPracticeButton" })
-	if skipButton then UIAnimator.Clear(skipButton) end
 	clearResultRows()
 	clearAnimatedTargets()
 end
@@ -451,7 +411,6 @@ function RevealUI.Init(screenGui: ScreenGui)
 	gui = screenGui
 	local template = findNamed(gui, { "ResultRowTemplate" })
 	if template and template:IsA("GuiObject") then template.Visible = false end
-	bindSkipButton()
 	clearRevealScreen()
 	table.insert(connections, script.Destroying:Connect(function()
 		RevealUI.Destroy()
@@ -464,8 +423,6 @@ function RevealUI.OnMatchStarted(payload: {[string]: any})
 	animationToken += 1
 	revealToken += 1
 	legendaryLoopToken += 1
-	skipSent = false
-	currentIsPractice = false
 	clearRevealScreen()
 end
 
@@ -475,9 +432,6 @@ function RevealUI.OnPodiumShow(_payload: any?)
 	revealToken += 1
 	legendaryLoopToken += 1
 	stopLegendaryLoop()
-	skipSent = false
-	currentIsPractice = false
-	closeSkipButton()
 end
 
 function RevealUI.OnRoundStart(_payload: any?)
@@ -485,15 +439,13 @@ function RevealUI.OnRoundStart(_payload: any?)
 	animationToken += 1
 	revealToken += 1
 	stopLegendaryLoop()
-	skipSent = false
-	currentIsPractice = false
-	closeSkipButton()
 	clearAnimatedTargets()
 end
 
 function RevealUI.OnRoundReveal(payload: {[string]: any})
 	if type(payload) ~= "table" then return end
-	if payload.isPractice == true or (uiController and type(uiController.IsTutorial) == "function" and uiController.IsTutorial()) then
+	local tutorialMode = uiController and type(uiController.IsTutorial) == "function" and uiController.IsTutorial()
+	if tutorialMode then
 		cancelGrowTransition()
 	elseif type(payload.endsAt) == "number" then
 		scheduleGrowTransition(payload.endsAt)
@@ -504,8 +456,6 @@ function RevealUI.OnRoundReveal(payload: {[string]: any})
 	revealToken += 1
 	local token = animationToken
 	local thisReveal = revealToken
-	currentIsPractice = payload.isPractice == true
-	skipSent = false
 	stopLegendaryLoop()
 	if uiController and type(uiController.Show) == "function" then uiController.Show("Reveal") end
 	setVisible({ "RevealScreen" }, true)
@@ -518,21 +468,7 @@ function RevealUI.OnRoundReveal(payload: {[string]: any})
 	setVisible({ "RarityBadge", "RarityLabel", "ResultRarity" }, false)
 	setVisible({ "RuleBadge", "RuleResultLabel", "RuleCorrectness" }, false)
 	setVisible({ "PointsLabel", "RoundPoints" }, false)
-	populateResults(payload.results, currentIsPractice)
-
-	local tutorialMode = uiController and type(uiController.IsTutorial) == "function" and uiController.IsTutorial()
-	local skipButton = findRevealElement({ "SkipPracticeButton" })
-	if skipButton and skipButton:IsA("GuiButton") then
-		if skipButton:IsA("TextButton") then skipButton.Text = "SKIP PRACTICE" end
-		skipButton.Active = currentIsPractice and not tutorialMode
-		skipButton.AutoButtonColor = currentIsPractice and not tutorialMode
-		if currentIsPractice and not tutorialMode then
-			skipButton.Visible = true
-			UIAnimator.Open(skipButton)
-		else
-			closeSkipButton()
-		end
-	end
+	populateResults(payload.results)
 
 	task.spawn(function() runRevealSteps(payload, token) end)
 	if not tutorialMode then
@@ -544,7 +480,6 @@ function RevealUI.OnRoundReveal(payload: {[string]: any})
 			end
 			if thisReveal == revealToken then
 				stopLegendaryLoop()
-				closeSkipButton()
 			end
 		end)
 	end
@@ -555,8 +490,6 @@ function RevealUI.OnMatchEnded(_payload: any?)
 	animationToken += 1
 	revealToken += 1
 	legendaryLoopToken += 1
-	skipSent = false
-	currentIsPractice = false
 	localParticipantId = nil
 	clearRevealScreen()
 end

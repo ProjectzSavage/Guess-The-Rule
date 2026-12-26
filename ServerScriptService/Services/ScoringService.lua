@@ -1,8 +1,3 @@
--- SCRIPT NAME: ScoringService
--- SCRIPT TYPE: ModuleScript
--- EXACT LOCATION: ServerScriptService.Services.ScoringService
---!strict
-
 --[=[
 Worked scoring examples with the configured values:
 1. Valid COMMON + wrong rule: 10 + 0 + 0 = 10 points.
@@ -65,7 +60,7 @@ local function getCorrectOptionIsPresent(round: any): boolean
 	return false
 end
 
-function ScoringService.Resolve(round: any, participants: {any}, isPractice: boolean): any
+function ScoringService.Resolve(round: any, participants: {any}): any
 	local results: {any} = {}
 	local gridIds = getGridIds(round)
 	local correctOptionIsPresent = getCorrectOptionIsPresent(round)
@@ -125,10 +120,8 @@ function ScoringService.Resolve(round: any, participants: {any}, isPractice: boo
 		end
 
 		local previousTotal = if type(participant.Score) == "number" then participant.Score else 0
-		local points = if isPractice then 0 else hypotheticalPoints
-		if not isPractice then
-			participant.Score = previousTotal + points
-		end
+		local points = hypotheticalPoints
+		participant.Score = previousTotal + points
 
 		table.insert(results, {
 			id = tostring(participant.Id),
@@ -141,7 +134,7 @@ function ScoringService.Resolve(round: any, participants: {any}, isPractice: boo
 			rarity = rarity,
 			ruleCorrect = ruleCorrect,
 			points = points,
-			total = if isPractice then previousTotal else participant.Score,
+			total = participant.Score,
 		})
 	end
 

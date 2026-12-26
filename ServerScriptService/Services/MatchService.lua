@@ -22,7 +22,6 @@ type ArenaData = {
 local MatchService = {}
 local displayName = Config.Game.DisplayName
 local initialized = false
-local seenPractice: {[number]: boolean} = {}
 local activeByPlayer: {[Player]: any} = {}
 local pendingByPlayer: {[Player]: any} = {}
 local activeMatches: {[any]: boolean} = {}
@@ -245,11 +244,6 @@ local function runRequestCore(request: any)
 		players = players,
 		botCount = request.BotCount,
 		arena = arena,
-		runPractice = MatchService.NeedsPractice(players),
-		isPracticeSeen = function(userId: number): boolean
-			return seenPractice[userId] == true
-		end,
-		markPracticeSeen = MatchService.MarkPracticeSeen,
 	}
 	local createOk, match = pcall(Match.new, matchConfig)
 	if not createOk then
@@ -421,19 +415,12 @@ local function handlePlayerRemoving(player: Player)
 	skipPracticeLimiter:Clear(player)
 end
 
-function MatchService.NeedsPractice(players: {Player}): boolean
-	for _, player in ipairs(players) do
-		if player.Parent == Players and seenPractice[player.UserId] ~= true then
-			return true
-		end
-	end
+function MatchService.NeedsPractice(_players: {Player}): boolean
 	return false
 end
 
-function MatchService.MarkPracticeSeen(userId: number)
-	if type(userId) == "number" and userId > 0 and userId % 1 == 0 then
-		seenPractice[userId] = true
-	end
+function MatchService.MarkPracticeSeen(_userId: number)
+	return
 end
 
 function MatchService.StartMatch(mode: string, players: {Player}, botCount: number?)

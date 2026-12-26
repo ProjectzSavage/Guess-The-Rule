@@ -30,6 +30,8 @@ local lockedCardView: any = nil
 local animatedTargets: {Instance} = {}
 local animatedTargetSet: {[Instance]: boolean} = {}
 local roundToken = 0
+local matchParticipantCount = 0
+local warnedRoundLabels: {[string]: boolean} = {}
 local selectedCardId: string? = nil
 local selectedOptionId: string? = nil
 local lockPending = false
@@ -118,12 +120,11 @@ local function findNamed(root: Instance?, names: {string}): Instance?
 		RoundLabel = {"MatchHUD", "RoundScreen", "RoundLabel"}, PhaseLabel = {"MatchHUD", "RoundScreen", "PhaseLabel"}, TimerLabel = {"MatchHUD", "RoundScreen", "TimerLabel"},
 		MatchTimer = {"MatchHUD", "RoundScreen", "MatchTimer"}, CountdownLabel = {"MatchHUD", "RoundScreen", "CountdownLabel"}, PickStatusLabel = {"MatchHUD", "RoundScreen", "PickStatusLabel"},
 		PickProgressLabel = {"MatchHUD", "RoundScreen", "PickProgressLabel"}, LockedCountLabel = {"MatchHUD", "RoundScreen", "LockedCountLabel"}, WaitingForOthersLabel = {"MatchHUD", "RoundScreen", "WaitingForOthersLabel"},
-		PracticeBanner = {"MatchHUD", "RoundScreen", "PracticeBanner"}, GreenPanel = {"MatchHUD", "RoundScreen", "GreenPanel"}, RedPanel = {"MatchHUD", "RoundScreen", "RedPanel"},
+		GreenPanel = {"MatchHUD", "RoundScreen", "GreenPanel"}, RedPanel = {"MatchHUD", "RoundScreen", "RedPanel"},
 		ExamplesPanel = {"MatchHUD", "RoundScreen", "ExamplesPanel"}, GridPanel = {"MatchHUD", "RoundScreen", "GridPanel"}, LockInButton = {"MatchHUD", "RoundScreen", "LockInButton"},
 		FocusLayer = {"MatchHUD", "RoundScreen", "FocusLayer"}, RulePanel = {"MatchHUD", "RulePanel"}, YourCardSlot = {"MatchHUD", "RulePanel", "YourCardSlot"},
 		NoCardPointsNote = {"MatchHUD", "RulePanel", "NoCardPointsNote"}, NoCardNote = {"MatchHUD", "RulePanel", "NoCardNote"},
 		RuleOptionsContainer = {"MatchHUD", "RulePanel", "RuleOptionsContainer"}, RuleOptions = {"MatchHUD", "RulePanel", "RuleOptions"},
-		SkipPracticeButton = {"MatchHUD", "RevealScreen", "SkipPracticeButton"},
 	}
 	local generic = { Container = true, Panel = true, Title = true, Label = true, Button = true }
 	local cache = namedGuiCache[root]
@@ -266,6 +267,55 @@ local function warnMissingGui(path: string, parent: Instance?)
 	warnedGuiObjects[path] = true
 	local parentName = if parent then parent.Name else "parent"
 	warn(string.format("%s: %s not found. %s children: %s", Config.Game.DisplayName, path, parentName, childNames(parent)))
+end
+
+local roundLabelPaths: {[string]: string} = {
+	RoundLabel = "MatchHUD.RoundScreen.RoundLabel",
+	PickStatusLabel = "MatchHUD.RoundScreen.PickStatusLabel",
+	PickProgressLabel = "MatchHUD.RoundScreen.PickProgressLabel",
+}
+
+local function findRoundPhaseLabel(name: string): Instance?
+	local path = roundLabelPaths[name] or name
+	local object = findNamed(gui, { name })
+	local validTextObject = object
+		and object:IsA("GuiObject")
+		and (object:IsA("TextLabel") or object:IsA("TextButton") or object:IsA("TextBox"))
+	if not validTextObject then
+		if not warnedRoundLabels[path] then
+			warnedRoundLabels[path] = true
+			local reason = if object then "is not a text GuiObject" else "was not found"
+			warn(string.format("%s: required label %s %s", Config.Game.DisplayName, path, reason))
+		end
+		return nil
+	end
+	return object
+end
+
+local function setRoundPhaseLabel(name: string, text: string)
+	local object = findRoundPhaseLabel(name)
+	if object then
+		local textObject = object :: TextLabel
+		textObject.Text = text
+	end
+end
+
+local function resetRoundPhaseLabel(name: string)
+	local object = findRoundPhaseLabel(name)
+	if object then
+		local textObject = object :: TextLabel
+		textObject.Visible = true
+		textObject.TextTransparency = 0
+	end
+end
+
+local function roundLabelDebugValue(name: string): (string, boolean)
+	local object = findNamed(gui, { name })
+	if object and object:IsA("GuiObject")
+		and (object:IsA("TextLabel") or object:IsA("TextButton") or object:IsA("TextBox")) then
+		return object.Text, object.Visible
+	end
+	return "<missing>", false
 end
 
 local function resolveGuiObject(parent: Instance?, name: string, path: string): GuiObject?
@@ -1050,14 +1100,6 @@ local function clearOptions()
 		end
 	end
 	table.clear(optionClones)
-end
-
-local function hideSkipPractice()
-	local button = findNamed(gui, { "SkipPracticeButton" })
-	if button and button:IsA("GuiButton") then
-		button.Active = false
-		UIAnimator.Close(button)
-	end
 end
 
 local function showRoundScreen(phase: string)
@@ -2006,7 +2048,7 @@ function RoundUI.Init(screenGui: ScreenGui)
 	clearAnimationTargets()
 	gui = screenGui
 	table.clear(namedGuiCache)
-	for _, name in ipairs({ "RoundScreen", "MatchTitle", "TotalScoreLabel", "RoundLabel", "PhaseLabel", "TimerLabel", "MatchTimer", "CountdownLabel", "PickStatusLabel", "PickProgressLabel", "LockedCountLabel", "WaitingForOthersLabel", "PracticeBanner", "GreenPanel", "RedPanel", "GridPanel", "LockInButton", "FocusLayer", "RulePanel", "YourCardSlot", "NoCardPointsNote", "RuleOptionsContainer", "SkipPracticeButton" }) do
+	for _, name in ipairs({ "RoundScreen", "MatchTitle", "TotalScoreLabel", "RoundLabel", "PhaseLabel", "TimerLabel", "MatchTimer", "CountdownLabel", "PickStatusLabel", "PickProgressLabel", "LockedCountLabel", "WaitingForOthersLabel", "GreenPanel", "RedPanel", "GridPanel", "LockInButton", "FocusLayer", "RulePanel", "YourCardSlot", "NoCardPointsNote", "RuleOptionsContainer" }) do
 		findNamed(screenGui, { name })
 	end
 	lockButtonOriginalText = nil
@@ -2036,11 +2078,10 @@ function RoundUI.Init(screenGui: ScreenGui)
 	table.insert(connections, script.Destroying:Connect(function()
 		RoundUI.Destroy()
 	end))
-	hideSkipPractice()
-	setVisible({ "PracticeBanner" }, false)
 end
 
-function RoundUI.OnMatchStarted(_payload: any?)
+function RoundUI.OnMatchStarted(payload: any?)
+	matchParticipantCount = if type(payload) == "table" and type(payload.participants) == "table" then #payload.participants else 0
 	introFinished = false
 	currentPickEndsAt = nil
 	if clearFocus then clearFocus() end
@@ -2057,8 +2098,6 @@ function RoundUI.OnMatchStarted(_payload: any?)
 	lockPending = false
 	ruleSubmitted = false
 	rulePending = false
-	hideSkipPractice()
-	setVisible({ "PracticeBanner" }, false)
 	local isTutorial = uiController and type(uiController.IsTutorial) == "function" and uiController.IsTutorial()
 	setTutorialStatusHidden(isTutorial == true)
 end
@@ -2088,24 +2127,39 @@ function RoundUI.OnRoundStart(payload: {[string]: any})
 	clearCards()
 	clearOptions()
 	if lockButtonOriginalText then setLockButtonText(lockButtonOriginalText) end
-	hideSkipPractice()
 
 	local isTutorial = uiController and type(uiController.IsTutorial) == "function" and uiController.IsTutorial()
-	local roundLabel = if isTutorial then Config.Tutorial.Text.RoundLabel
-		elseif payload.isPractice == true then "PRACTICE"
-		else string.format("Round %d/%d", tonumber(payload.round) or 0, tonumber(payload.totalRounds) or Config.Game.TotalRounds)
-	setText({ "RoundLabel" }, roundLabel, true)
 	setTutorialStatusHidden(isTutorial == true)
-	local practiceBanner = findNamed(gui, { "PracticeBanner" })
-	if practiceBanner and practiceBanner:IsA("GuiObject") then
-		practiceBanner.Visible = payload.isPractice == true
-		if payload.isPractice == true then
-			local label = if practiceBanner:IsA("TextLabel") then practiceBanner else practiceBanner:FindFirstChildWhichIsA("TextLabel", true)
-			if label then
-				trackAnimation(label)
-				UIAnimator.FadeText(label, "PRACTICE - no points")
-			end
+	local roundNumber = tonumber(payload.round) or 0
+	local totalRounds = tonumber(payload.totalRounds) or Config.Game.TotalRounds
+	local roundLabel = if isTutorial then Config.Tutorial.Text.RoundLabel else string.format("Round %d/%d", roundNumber, totalRounds)
+	if Config.Debug.Round == true then
+		local uiState = "unknown"
+		if uiController and type(uiController.GetState) == "function" then
+			local ok, state = pcall(uiController.GetState)
+			if ok then uiState = tostring(state) end
 		end
+		print(string.format("[Round] RoundStart round=%d/%d state=%s", roundNumber, totalRounds, uiState))
+	end
+	setRoundPhaseLabel("RoundLabel", roundLabel)
+	setRoundPhaseLabel("PickStatusLabel", "Pick a card!")
+	setRoundPhaseLabel("PickProgressLabel", string.format("0/%d locked", matchParticipantCount))
+	resetRoundPhaseLabel("RoundLabel")
+	resetRoundPhaseLabel("PickStatusLabel")
+	resetRoundPhaseLabel("PickProgressLabel")
+	if Config.Debug.Round == true then
+		local roundText, roundVisible = roundLabelDebugValue("RoundLabel")
+		local statusText, statusVisible = roundLabelDebugValue("PickStatusLabel")
+		local progressText, progressVisible = roundLabelDebugValue("PickProgressLabel")
+		print(string.format(
+			"[Round] labels RoundLabel='%s' PickStatusLabel='%s' PickProgressLabel='%s' (visible=%s/%s/%s)",
+			roundText,
+			statusText,
+			progressText,
+			tostring(roundVisible),
+			tostring(statusVisible),
+			tostring(progressVisible)
+		))
 	end
 	setText({ "PhaseLabel" }, "GET READY", true)
 	setVisible({ "NoCardPointsNote", "NoCardNote" }, false)
@@ -2183,7 +2237,7 @@ function RoundUI.OnCardLockAck(payload: {[string]: any})
 		setButtonEnabled(lockInButton, false)
 		setLockButtonText("LOCKED")
 		if not (uiController and type(uiController.IsTutorial) == "function" and uiController.IsTutorial()) then
-			setText({ "PickStatusLabel" }, "Card locked", true)
+			setText({ "PickStatusLabel" }, "Waiting for others...", true)
 		end
 		if focusHint then
 			snapControl(focusHint, true, focusHintTargetPosition)
@@ -2213,7 +2267,15 @@ end
 function RoundUI.OnPickProgress(payload: {[string]: any})
 	if uiController and type(uiController.IsTutorial) == "function" and uiController.IsTutorial() then return end
 	if type(payload) == "table" then
-		setText({ "PickProgressLabel", "LockedCountLabel" }, string.format("%d/%d locked", tonumber(payload.locked) or 0, tonumber(payload.total) or 0), true)
+		local lockedCount = tonumber(payload.locked) or 0
+		local totalCount = tonumber(payload.total) or 0
+		setRoundPhaseLabel("PickProgressLabel", string.format("%d/%d locked", lockedCount, totalCount))
+		setRoundPhaseLabel("PickStatusLabel", if locked then "Waiting for others..." else "Pick a card!")
+		resetRoundPhaseLabel("PickProgressLabel")
+		resetRoundPhaseLabel("PickStatusLabel")
+		if Config.Debug.Round == true then
+			print(string.format("[Round] PickProgress %d/%d", lockedCount, totalCount))
+		end
 	end
 end
 
@@ -2289,7 +2351,8 @@ function RoundUI.OnMatchEnded(_payload: any?)
 	rulePending = false
 	gridActive = false
 	currentPickEndsAt = nil
-	setVisible({ "RoundScreen", "PracticeBanner", "RulePanel" }, false)
+	matchParticipantCount = 0
+	setVisible({ "RoundScreen", "RulePanel" }, false)
 	setButtonEnabled(lockInButton, false)
 	if lockButtonOriginalText then setLockButtonText(lockButtonOriginalText) end
 	setText({ "RoundLabel", "PhaseLabel", "PickStatusLabel", "PickProgressLabel" }, "")

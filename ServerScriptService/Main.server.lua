@@ -178,6 +178,15 @@ if PadService then
 	safeInit("PadService.Init", PadService.Init)
 end
 
+local PillarFx = safeRequire(shared, "PillarFx")
+if Config.Debug.PillarFx == true then
+	print(string.format(
+		"[PillarFx] Main: PillarService required=%s PillarFx required=%s",
+		tostring(PillarService ~= nil),
+		tostring(PillarFx ~= nil)
+	))
+end
+
 local function getArenaCounts(): (number, number)
 	local arenasFolder = Workspace:FindFirstChild("Arenas")
 	if not arenasFolder then
