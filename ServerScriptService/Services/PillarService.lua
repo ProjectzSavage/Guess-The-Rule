@@ -643,7 +643,7 @@ function PillarService.Cleanup(arena: ArenaData, _participants: {any})
 	end
 
 	local fxCreated = 0
-	local fxPillars = {}
+	local fxPillars: {BasePart} = {}
 	for _, pillar in ipairs(arena.Pillars or {}) do
 		if pillar and pillar:IsA("BasePart") then
 			local createdCount = pillar:GetAttribute("PillarFxCreatedCount")
