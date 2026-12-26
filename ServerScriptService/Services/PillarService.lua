@@ -63,6 +63,8 @@ type ArenaState = {
 	HighlightToken: number,
 	Cleaned: boolean,
 	PendingGrowth: number,
+	PendingBounces: number,
+	CrownUpdatePending: boolean,
 }
 
 local stateByModel: {[Model]: ArenaState} = {}
@@ -160,7 +162,11 @@ local function disconnectAnimation(entry: ParticipantState)
 		tween:Cancel()
 	end
 	table.clear(entry.BounceTweens)
-	entry.Bouncing = false
+	if entry.Bouncing then
+		entry.Bouncing = false
+		local state = entry.State :: ArenaState
+		state.PendingBounces = math.max(0, state.PendingBounces - 1)
+	end
 end
 
 local function getParticipantModel(participant: any): Model?
@@ -374,6 +380,8 @@ function PillarService.Setup(arena: ArenaData, participants: {any})
 		HighlightToken = 0,
 		Cleaned = false,
 		PendingGrowth = 0,
+		PendingBounces = 0,
+		CrownUpdatePending = false,
 	}
 
 	for _, pillar in ipairs(arena.Pillars) do
@@ -456,6 +464,7 @@ startBounce = function(entry: ParticipantState, targetHeight: number)
 		}
 	end
 	entry.Bouncing = true
+	state.PendingBounces += 1
 	debugPillarFx(string.format("bounce %s peak=%.3f final=%.3f", part.Name, peakHeight, targetHeight))
 	entry.AnimationConnection = part:GetPropertyChangedSignal("Size"):Connect(function()
 		if entry.Bouncing and not state.Cleaned and not entry.Left then
@@ -482,7 +491,12 @@ startBounce = function(entry: ParticipantState, targetHeight: number)
 			if entry.AnimationConnection then entry.AnimationConnection:Disconnect(); entry.AnimationConnection = nil end
 			table.clear(entry.BounceTweens)
 			entry.Bouncing = false
+			state.PendingBounces = math.max(0, state.PendingBounces - 1)
 			PillarService.PlaceCharacter(entry.Participant)
+			if state.PendingGrowth == 0 and state.PendingBounces == 0 and state.CrownUpdatePending then
+				state.CrownUpdatePending = false
+				updateLeaderCrowns(state)
+			end
 		end)
 		settle:Play()
 	end)
@@ -545,7 +559,14 @@ function PillarService.SetScore(participant: any, score: number, animate: boolea
 			PillarFx.Landed(entry.Pillar.Part)
 			PillarService.PlaceCharacter(participant)
 			startBounce(entry, targetHeight)
-			if state.PendingGrowth == 0 then updateLeaderCrowns(state) end
+			if state.PendingGrowth == 0 then
+				if state.PendingBounces == 0 then
+					state.CrownUpdatePending = false
+					updateLeaderCrowns(state)
+				else
+					state.CrownUpdatePending = true
+				end
+			end
 		end
 	end)
 end

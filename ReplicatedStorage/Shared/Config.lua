@@ -385,6 +385,7 @@ Config.Pillars = {
 
 Config.PillarFx = {
 	Enabled = true,
+	-- empty = Roblox default sparkle texture; digits-only or rbxassetid:// strings accepted.
 	ParticleTexture = "",
 	GrowDust = {
 		Enabled = true,
@@ -396,6 +397,8 @@ Config.PillarFx = {
 		SpreadAngle = Vector2.new(180, 180),
 		Acceleration = Vector3.new(0, 12, 0),
 		Transparency = { 0.1, 1 },
+		LightEmission = 0,
+		EndSize = 0,
 	},
 	GrowSparks = {
 		Enabled = true,
@@ -407,12 +410,14 @@ Config.PillarFx = {
 		SpreadAngle = Vector2.new(35, 35),
 		Acceleration = Vector3.new(0, -10, 0),
 		Transparency = { 0, 0.15 },
+		LightEmission = 0.4,
+		EndSize = 0,
 		RotSpeed = { -90, 90 },
 	},
 	Bounce = {
 		Enabled = true,
-		Height = 0.6,
-		Time = 0.35,
+		Height = 1.2,
+		Time = 0.5,
 		RiseEasing = Enum.EasingStyle.Quad,
 		SettleEasing = Enum.EasingStyle.Quad,
 	},
@@ -423,6 +428,7 @@ Config.PillarFx = {
 	Crown = {
 		Enabled = true,
 		Text = "👑",
+		-- empty = emoji text crown.
 		ImageId = "",
 		Size = 48,
 		ExtraOffset = 1.5,
@@ -439,7 +445,6 @@ Config.PillarFx = {
 		Count = 70,
 		Duration = 3,
 		Rate = 0,
-		TopOffset = 1,
 		Colors = {
 			Color3.fromRGB(255, 214, 64),
 			Color3.fromRGB(255, 95, 95),
@@ -456,6 +461,8 @@ Config.PillarFx = {
 		Rotation = { 0, 360 },
 		RotSpeed = { -180, 180 },
 		Transparency = { 0, 0.1 },
+		LightEmission = 0,
+		EndSize = 0,
 	},
 }
 
