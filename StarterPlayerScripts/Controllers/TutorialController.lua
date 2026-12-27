@@ -1,12 +1,15 @@
 local ContentProvider = game:GetService("ContentProvider")
+local GuiService = game:GetService("GuiService")
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
 local TextService = game:GetService("TextService")
 local TweenService = game:GetService("TweenService")
+local UserInputService = game:GetService("UserInputService")
 local Workspace = game:GetService("Workspace")
 
 local Config = require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("Config"))
+local PillarFx = require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("PillarFx"))
 local TutorialController = {}
 local player = Players.LocalPlayer
 local controllerFolder = script.Parent
@@ -37,7 +40,24 @@ local stepLabel: TextLabel? = nil
 local coachBodyLabel: TextLabel? = nil
 local nextButton: GuiButton? = nil
 local skipButton: GuiButton? = nil
+local progressFrame: Frame? = nil
+local progressDots: {Frame} = {}
+local progressStepIndex = 0
+local progressStepCount = 0
+local hintLabel: TextLabel? = nil
+local hintToken = 0
+local coachScale: UIScale? = nil
+local coachBaseTransparency = 0
 local connections: {RBXScriptConnection} = {}
+local growConnections: {RBXScriptConnection} = {}
+local growTweens: {Tween} = {}
+local growReady = false
+local growRunToken = 0
+local wrongClickLastAt = 0
+local correctSoundOriginalCooldown: number? = nil
+local correctSoundRestoreToken = 0
+local finishConfettiPlayed = false
+local ruleConfettiPlayed = false
 local subscriptions: {any} = {}
 local scheduledThreads: {thread} = {}
 local activeTweens: {Tween} = {}
@@ -96,6 +116,8 @@ local abortSilently: () -> ()
 local beginGrow: (number) -> ()
 local onNextActivated: (number?) -> ()
 local updateCoachPlacement: () -> ()
+local updateProgressDots: () -> ()
+local cancelGrowAnimations: () -> ()
 
 local function warnOnce(key: string, message: string)
 	if warned[key] then return end
@@ -194,6 +216,202 @@ local function addTween(tween: Tween): Tween
 	return tween
 end
 
+local function screenInset(): Vector2
+	if gui and gui.IgnoreGuiInset then return Vector2.zero end
+	local topLeft = GuiService:GetGuiInset()
+	return topLeft
+end
+
+local function createCoachVisuals()
+	if not gui or not coachFrame then return end
+	local existingScale = coachFrame:FindFirstChild("TutorialCoachScale")
+	if existingScale and existingScale:IsA("UIScale") then
+		coachScale = existingScale
+	else
+		local scale = Instance.new("UIScale")
+		scale.Name = "TutorialCoachScale"
+		scale.Scale = 1
+		scale.Parent = coachFrame
+		coachScale = scale
+	end
+	coachBaseTransparency = coachFrame.BackgroundTransparency
+	if not progressFrame or progressFrame.Parent ~= gui then
+		local frame = Instance.new("Frame")
+		frame.Name = "TutorialProgressDots"
+		frame.BackgroundTransparency = 1
+		frame.BorderSizePixel = 0
+		frame.AnchorPoint = Vector2.new(0.5, 0.5)
+		frame.Active = false
+		setInteractable(frame, false)
+		frame.ZIndex = Config.Tutorial.ZIndex.Coach + 2
+		frame.Visible = false
+		frame.Parent = gui
+		progressFrame = frame
+	end
+	if not hintLabel or hintLabel.Parent ~= gui then
+		local label = Instance.new("TextLabel")
+		label.Name = "TutorialWrongClickHint"
+		label.BackgroundColor3 = Color3.fromRGB(32, 38, 52)
+		label.BackgroundTransparency = 0.1
+		label.BorderSizePixel = 0
+		label.Size = UDim2.fromOffset(270, 30)
+		label.AnchorPoint = Vector2.new(0.5, 0.5)
+		label.Font = Enum.Font.GothamSemibold
+		label.TextSize = 16
+		label.TextColor3 = Color3.fromRGB(255, 230, 150)
+		label.TextStrokeTransparency = 0.6
+		label.Text = Config.Tutorial.Hint.Text
+		label.TextTransparency = 1
+		label.Active = false
+		setInteractable(label, false)
+		label.ZIndex = Config.Tutorial.ZIndex.Coach + 4
+		label.Visible = false
+		label.Parent = gui
+		hintLabel = label
+	end
+end
+
+updateProgressDots = function()
+	if not progressFrame or not coachFrame or not coachBodyLabel or not Config.Tutorial.Progress.Enabled then
+		if progressFrame then progressFrame.Visible = false end
+		return
+	end
+	local count = math.max(0, progressStepCount)
+	if count <= 0 then progressFrame.Visible = false; return end
+	local dotSize = math.max(2, tonumber(Config.Tutorial.Progress.DotSize) or 8)
+	local gap = math.max(0, tonumber(Config.Tutorial.Progress.Gap) or 6)
+	local coachWidth = coachFrame.AbsoluteSize.X
+	local totalWidth = count * dotSize + math.max(0, count - 1) * gap + 2
+	if totalWidth > coachWidth - 20 then progressFrame.Visible = false; return end
+	local bodyBottom = coachBodyLabel.AbsolutePosition.Y + coachBodyLabel.AbsoluteSize.Y
+	local buttonTop = math.huge
+	for _, button in ipairs({ nextButton, skipButton }) do
+		if button and button.Visible then buttonTop = math.min(buttonTop, button.AbsolutePosition.Y) end
+	end
+	if buttonTop == math.huge then buttonTop = coachFrame.AbsolutePosition.Y + coachFrame.AbsoluteSize.Y - 12 end
+	local available = buttonTop - bodyBottom
+	if available < dotSize + 4 then progressFrame.Visible = false; return end
+	local coachPosition = coachFrame.AbsolutePosition
+	local rowY = bodyBottom + available * 0.5
+	local inset = screenInset()
+	progressFrame.Size = UDim2.fromOffset(totalWidth, dotSize + 2)
+	progressFrame.Position = UDim2.fromOffset(coachPosition.X + coachWidth * 0.5 - inset.X, rowY - inset.Y)
+	progressFrame.ZIndex = Config.Tutorial.ZIndex.Coach + 2
+	local dotCount = #progressDots
+	while dotCount < count do
+		local dot = Instance.new("Frame")
+		dot.Name = "ProgressDot"
+		dot.BackgroundColor3 = Color3.fromRGB(105, 105, 115)
+		dot.BackgroundTransparency = 0.2
+		dot.BorderSizePixel = 0
+		dot.AnchorPoint = Vector2.new(0.5, 0.5)
+		dot.Active = false
+		setInteractable(dot, false)
+		dot.ZIndex = progressFrame.ZIndex + 1
+		dot.Parent = progressFrame
+		local corner = Instance.new("UICorner")
+		corner.CornerRadius = UDim.new(1, 0)
+		corner.Parent = dot
+		table.insert(progressDots, dot)
+		dotCount += 1
+	end
+	while #progressDots > count do
+		local dot = table.remove(progressDots)
+		dot:Destroy()
+	end
+	local xCursor = 1
+	for index, dot in ipairs(progressDots) do
+		local size = if index == progressStepIndex then dotSize + 2 else dotSize
+		dot.Size = UDim2.fromOffset(size, size)
+		dot.Position = UDim2.fromOffset(xCursor + size * 0.5, (dotSize + 2) * 0.5)
+		dot.ZIndex = progressFrame.ZIndex + 1
+		local color: Color3
+		local transparency: number
+		if index < progressStepIndex then
+			color = Color3.fromRGB(255, 190, 55)
+			transparency = 0.12
+		elseif index == progressStepIndex then
+			color = Color3.fromRGB(255, 230, 110)
+			transparency = 0
+		else
+			color = Color3.fromRGB(105, 105, 115)
+			transparency = 0.45
+		end
+		if Config.UI.Enabled == true and Config.UI.ReducedMotion ~= true and (dot.BackgroundColor3 ~= color or math.abs(dot.BackgroundTransparency - transparency) > 0.001) then
+			local dotTween = addTween(TweenService:Create(dot, TweenInfo.new(0.18, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), { BackgroundColor3 = color, BackgroundTransparency = transparency }))
+			dotTween:Play()
+		else
+			dot.BackgroundColor3 = color
+			dot.BackgroundTransparency = transparency
+		end
+		xCursor += dotSize + gap
+	end
+	progressFrame.Visible = true
+end
+
+local function hideHint()
+	hintToken += 1
+	if hintLabel then hintLabel.Visible = false; hintLabel.TextTransparency = 1 end
+end
+
+local function showWrongClickHint()
+	local now = os.clock()
+	if now - wrongClickLastAt < 0.6 or not active or exiting then return end
+	wrongClickLastAt = now
+	if uiAnimator and type(uiAnimator.Shake) == "function" and coachFrame then pcall(uiAnimator.Shake, coachFrame) end
+	playSound("Error")
+	if not hintLabel or not coachFrame then return end
+	hintToken += 1
+	local activeHintToken = hintToken
+	hintLabel.Text = Config.Tutorial.Hint.Text
+	local size = hintLabel.AbsoluteSize
+	local viewport = Workspace.CurrentCamera and Workspace.CurrentCamera.ViewportSize or Vector2.new(800, 600)
+	local coachPosition = coachFrame.AbsolutePosition
+	local y = if coachPosition.Y >= size.Y + 16 then coachPosition.Y - size.Y * 0.5 - 4 else coachPosition.Y + coachFrame.AbsoluteSize.Y + size.Y * 0.5 + 4
+	local inset = screenInset()
+	hintLabel.Position = UDim2.fromOffset(math.clamp(coachPosition.X + coachFrame.AbsoluteSize.X * 0.5, size.X * 0.5, viewport.X - size.X * 0.5) - inset.X, math.clamp(y, size.Y * 0.5, viewport.Y - size.Y * 0.5) - inset.Y)
+	hintLabel.ZIndex = Config.Tutorial.ZIndex.Coach + 4
+	hintLabel.TextTransparency = 1
+	hintLabel.Visible = true
+	local fadeIn = addTween(TweenService:Create(hintLabel, TweenInfo.new(0.12, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), { TextTransparency = 0 }))
+	fadeIn:Play()
+	task.delay(math.max(0.1, tonumber(Config.Tutorial.Hint.Time) or 1.6), function()
+		if activeHintToken ~= hintToken or not hintLabel then return end
+		local fadeOut = addTween(TweenService:Create(hintLabel, TweenInfo.new(0.14, Enum.EasingStyle.Quad, Enum.EasingDirection.In), { TextTransparency = 1 }))
+		fadeOut.Completed:Once(function()
+			if activeHintToken == hintToken and hintLabel then hintLabel.Visible = false end
+		end)
+		fadeOut:Play()
+	end)
+end
+
+local function inputPoint(input: InputObject): Vector2?
+	if input.UserInputType == Enum.UserInputType.Touch then return Vector2.new(input.Position.X, input.Position.Y) end
+	if input.UserInputType == Enum.UserInputType.MouseButton1 then return UserInputService:GetMouseLocation() end
+	return nil
+end
+
+local function pointInside(guiObject: GuiObject?, point: Vector2): boolean
+	if not guiObject or not guiObject.Visible or guiObject.AbsoluteSize.X <= 0 or guiObject.AbsoluteSize.Y <= 0 then return false end
+	local position = guiObject.AbsolutePosition
+	local size = guiObject.AbsoluteSize
+	return point.X >= position.X and point.X <= position.X + size.X and point.Y >= position.Y and point.Y <= position.Y + size.Y
+end
+
+local function onWrongClickInput(_input: InputObject, _processed: boolean)
+	if not active or exiting or not currentStep or (currentStep.id ~= "Pick" and currentStep.id ~= "Rule") then return end
+	local filterEnabled = (currentStep.id == "Pick" and Config.Tutorial.LockPickToGuide == true) or (currentStep.id == "Rule" and Config.Tutorial.LockRuleToGuide == true)
+	if not filterEnabled then return end
+	local point = inputPoint(_input)
+	if not point then return end
+	if pointInside(coachFrame, point) or pointInside(skipButton, point) then return end
+	local target: GuiObject? = nil
+	if currentStep.id == "Pick" and tutorialData then target = RoundUI.GetGridCard(tutorialData.GuideCardId)
+	elseif currentStep.id == "Rule" and tutorialData then target = RoundUI.GetRuleOption(tutorialData.GuideOptionId) end
+	if target and pointInside(target, point) then return end
+	showWrongClickHint()
+end
+
 local function cancelTweenList()
 	local pending = table.clone(activeTweens)
 	table.clear(activeTweens)
@@ -229,6 +447,31 @@ end
 
 local function playSound(name: string)
 	if soundController and type(soundController.Play) == "function" then soundController.Play(name) end
+end
+
+local function restoreTutorialCorrectCooldown()
+	correctSoundRestoreToken += 1
+	local soundConfig = Config.Sounds and Config.Sounds.Correct
+	if correctSoundOriginalCooldown ~= nil and soundConfig then
+		soundConfig.Cooldown = correctSoundOriginalCooldown
+	end
+	correctSoundOriginalCooldown = nil
+end
+
+local function playTutorialCorrectOnce()
+	local soundConfig = Config.Sounds and Config.Sounds.Correct
+	if not soundConfig then return end
+	restoreTutorialCorrectCooldown()
+	local originalCooldown = tonumber(soundConfig.Cooldown) or 0
+	correctSoundOriginalCooldown = originalCooldown
+	local suppression = math.max(0.5, (tonumber(Config.UI.Reveal.StageDelay) or 0.8) * 4 + 0.2)
+	soundConfig.Cooldown = math.max(originalCooldown, suppression)
+	playSound("Correct")
+	correctSoundRestoreToken += 1
+	local restoreToken = correctSoundRestoreToken
+	task.delay(suppression, function()
+		if restoreToken == correctSoundRestoreToken then restoreTutorialCorrectCooldown() end
+	end)
 end
 
 local function targetChildNames(parent: Instance?): string
@@ -539,10 +782,38 @@ local function cancelPreparedCharacterConnection()
 	end
 end
 
+cancelGrowAnimations = function()
+	growRunToken += 1
+	for _, connection in ipairs(growConnections) do connection:Disconnect() end
+	table.clear(growConnections)
+	for _, tween in ipairs(growTweens) do pcall(function() tween:Cancel() end) end
+	table.clear(growTweens)
+	growReady = false
+end
+
+local function clearArenaFx(arena: Model?)
+	if not arena then return end
+	cancelGrowAnimations()
+	local pillars = arena:FindFirstChild("Pillars")
+	if pillars then
+		for _, descendant in ipairs(pillars:GetDescendants()) do
+			if descendant:IsA("BasePart") then pcall(PillarFx.Clear, descendant) end
+		end
+	end
+	local leftover = 0
+	for _, descendant in ipairs(arena:GetDescendants()) do
+		if descendant:GetAttribute("PillarFx") == true then leftover += 1 end
+	end
+	if Config.Debug.Tutorial == true then
+		print(string.format("%s: [Tutorial] fx cleanup leftover=%d", Config.Game.DisplayName, leftover))
+	end
+end
+
 local function destroyPreparedRecord(record: {[string]: any}?)
 	if not record then return end
 	record.Cancelled = true
 	cancelPreparedCharacterConnection()
+	if record.Arena then clearArenaFx(record.Arena) end
 	if record.Arena and record.Arena.Parent then record.Arena:Destroy()
 	elseif record.Arena then record.Arena:Destroy() end
 	if record.ReadySignal then
@@ -687,7 +958,7 @@ PrepareTutorial = function(token: number)
 		}
 	end)
 	if prepared ~= record or record.Cancelled or token ~= preparationToken then
-		if localArena then localArena:Destroy() end
+		if localArena then clearArenaFx(localArena); localArena:Destroy() end
 		return
 	end
 	if not ok then
@@ -921,6 +1192,7 @@ updateCoachPlacement = function()
 	else
 		coachFrame.Position = position
 	end
+	updateProgressDots()
 end
 
 local function setNextButton(step: {[string]: any})
@@ -933,7 +1205,34 @@ local function setNextButton(step: {[string]: any})
 	end
 end
 
+local function animateCoachStep()
+	if not coachFrame then return end
+	local reducedMotion = Config.UI.ReducedMotion == true or Config.UI.Enabled ~= true
+	local popTime = math.max(0, tonumber(Config.Tutorial.Transition.CoachPopTime) or 0.22)
+	local fadeTime = math.max(0, tonumber(Config.Tutorial.Transition.TextFadeTime) or 0.15)
+	local backgroundTarget = coachBaseTransparency
+	coachFrame.BackgroundTransparency = 1
+	if coachScale then
+		coachScale.Scale = if reducedMotion then 1 else 0.92
+		if not reducedMotion and popTime > 0 then
+			local pop = addTween(TweenService:Create(coachScale, TweenInfo.new(popTime, Enum.EasingStyle.Back, Enum.EasingDirection.Out), { Scale = 1 }))
+			pop:Play()
+		end
+	end
+	local backgroundTime = if reducedMotion then fadeTime else math.min(popTime, fadeTime)
+	if backgroundTime > 0 then
+		local backgroundFade = addTween(TweenService:Create(coachFrame, TweenInfo.new(backgroundTime, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), { BackgroundTransparency = backgroundTarget }))
+		backgroundFade:Play()
+	else
+		coachFrame.BackgroundTransparency = backgroundTarget
+	end
+end
+
 local function showCoachStep(step: {[string]: any}, index: number, stepCount: number)
+	cancelTweenList()
+	hideHint()
+	progressStepIndex = index
+	progressStepCount = stepCount
 	if coachFrame then
 		coachFrame.Visible = true
 		coachFrame.Active = true
@@ -948,11 +1247,15 @@ local function showCoachStep(step: {[string]: any}, index: number, stepCount: nu
 			local body = substituteText(tostring(step.text or ""))
 			coachBodyLabel.RichText = true
 			coachBodyLabel.TextWrapped = true
-			local shown = false
-			if uiAnimator and type(uiAnimator.FadeText) == "function" then
-				shown = pcall(uiAnimator.FadeText, coachBodyLabel, body)
+			coachBodyLabel.TextTransparency = 1
+			coachBodyLabel.Text = body
+			local fadeTime = math.max(0, tonumber(Config.Tutorial.Transition.TextFadeTime) or 0.15)
+			if fadeTime > 0 then
+				local textFade = addTween(TweenService:Create(coachBodyLabel, TweenInfo.new(fadeTime, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), { TextTransparency = 0 }))
+				textFade:Play()
+			else
+				coachBodyLabel.TextTransparency = 0
 			end
-			if not shown then coachBodyLabel.Text = body end
 		end, debug.traceback)
 		if not ok then warnStepFailure(step.id, "coach body", failure) end
 	end
@@ -973,12 +1276,15 @@ local function showCoachStep(step: {[string]: any}, index: number, stepCount: nu
 		setInteractable(coachFrame, true)
 	end
 	enforceCoachLayer()
-	if Config.Tutorial.Coach.Movable ~= true and coachFrame and uiAnimator and type(uiAnimator.Open) == "function" then
-		pcall(uiAnimator.Open, coachFrame)
-		coachFrame.Visible = true
-	end
+	animateCoachStep()
+	if step.advance == "next" and nextButton and uiAnimator and type(uiAnimator.Pulse) == "function" then pcall(uiAnimator.Pulse, nextButton) end
 	playSound("TutorialStep")
 	updateCoachPlacement()
+	updateProgressDots()
+	local expectedStepToken = stepToken
+	task.defer(function()
+		if expectedStepToken == stepToken and currentStep == step then updateProgressDots() end
+	end)
 	local camera = Workspace.CurrentCamera
 	if camera and not coachViewportConnection then
 		coachViewportConnection = camera:GetPropertyChangedSignal("ViewportSize"):Connect(function()
@@ -996,7 +1302,6 @@ local function emitTutorialRoundStartOnce()
 	local payload = {
 		round = 1,
 		totalRounds = 1,
-		isPractice = false,
 		green = table.clone(tutorialData.Green),
 		red = table.clone(tutorialData.Red),
 		grid = table.clone(tutorialData.Grid),
@@ -1079,6 +1384,17 @@ local function runStepSideEffects(step: {[string]: any}, previousStep: {[string]
 	else
 		RoundUI.SetTutorialOptionFilter(nil)
 	end
+	if previousStep and previousStep.confetti == true and not ruleConfettiPlayed then
+		ruleConfettiPlayed = true
+		local origin = if tutorialData then RoundUI.GetRuleOption(tutorialData.GuideOptionId) else nil
+		local count = math.max(0, tonumber(Config.Tutorial.Confetti.Count) or 0)
+		pcall(TutorialSpotlight.Confetti, origin, count)
+	end
+	if step.id == "Finish" and Config.Tutorial.Confetti.OnFinish == true and not finishConfettiPlayed then
+		finishConfettiPlayed = true
+		local count = math.max(0, tonumber(Config.Tutorial.Confetti.FinishCount) or 0)
+		pcall(TutorialSpotlight.Confetti, nil, count)
+	end
 	if step.id == "Pick" and tutorialData then RoundUI.ScrollToCard(tutorialData.GuideCardId, false) end
 	if step.id == "Rule" and tutorialData then
 		debugRuleOptions()
@@ -1111,13 +1427,17 @@ local function forceStepUsable(step: {[string]: any}, token: number)
 			if not coachFrame.Active then coachFrame.Active = true end
 			setInteractable(coachFrame, true)
 		end
-		if skipButton and (not skipButton.Visible or not skipButton.Active) then
-			skipButton.Visible = true
-			setButtonEnabled(skipButton, true)
+		if skipButton then
+			local skipInteractable = true
+			pcall(function() skipInteractable = skipButton.Interactable end)
+			if not skipButton.Visible or not skipButton.Active or not skipInteractable then
+				skipButton.Visible = true
+				setButtonEnabled(skipButton, true)
+			end
 		end
 		if step.advance == "next" and nextButton then
 			nextButton.Visible = true
-			setButtonEnabled(nextButton, true)
+			setButtonEnabled(nextButton, step.id ~= "Grow" or growReady)
 		end
 	end)
 end
@@ -1140,8 +1460,7 @@ goToStep = function(index: number, expectedToken: number?, requestedExitReason: 
 	currentStepId = step.id
 	tutorialTimeline(string.format("goToStep begin step=%s index=%d token=%d", step.id, index, currentStepToken))
 	local success, failure = xpcall(function()
-		local hideOk, hideFailure = xpcall(function() TutorialSpotlight.Hide(true) end, debug.traceback)
-		if not hideOk then warnStepFailure(step.id, "previous spotlight hide", hideFailure) end
+		TutorialSpotlight.SetHandEnabled(Config.Tutorial.Hand.Enabled == true)
 		if currentStepToken ~= stepToken or not active or exiting then return end
 
 		local coachOk, coachFailure = xpcall(function()
@@ -1180,14 +1499,16 @@ goToStep = function(index: number, expectedToken: number?, requestedExitReason: 
 				Dim = 1,
 				Block = false,
 				Interactive = true,
-				Ring = false,
-				Pointer = false,
-				Instant = true,
+					Ring = false,
+					Instant = true,
 			}
 			spotOptions.stepId = step.id
 			spotOptions.stepToken = currentStepToken
-			spotOptions.advance = step.advance
-			spotOptions.onClipped = function(target: GuiObject) scrollIntoView(target) end
+				spotOptions.advance = step.advance
+				spotOptions.handOverride = step.hand
+				local handText = string.lower(tostring(step.text or ""))
+				spotOptions.handPrompt = string.find(handText, "tap it", 1, true) ~= nil or string.find(handText, "press", 1, true) ~= nil or string.find(handText, "click", 1, true) ~= nil
+				spotOptions.onClipped = function(target: GuiObject) scrollIntoView(target) end
 			spotOptions.targetPath = if step.id == "Pick" then "GuessTheRuleGui.MatchHUD.RoundScreen.GridPanel.Container" else table.concat((function()
 				local paths = {}
 				for _, targetName in ipairs(if step.spot then step.spot.targets else {}) do
@@ -1218,29 +1539,42 @@ goToStep = function(index: number, expectedToken: number?, requestedExitReason: 
 			if not current then return end
 			local function snapshot(): {[string]: {[string]: string}}
 				local function objectValues(object: GuiObject?): {[string]: string}
-					if not object then return { Visible = "n/a", Active = "n/a", GroupTransparency = "n/a", ZIndex = "n/a", Position = "n/a" } end
+					if not object then return { Visible = "n/a", Active = "n/a", Interactable = "n/a", GroupTransparency = "n/a", ZIndex = "n/a", Position = "n/a" } end
 					local groupTransparency = "n/a"
+					local interactable = "n/a"
 					if object:IsA("CanvasGroup") then groupTransparency = tostring((object :: CanvasGroup).GroupTransparency) end
-					return { Visible = tostring(object.Visible), Active = tostring(object.Active), GroupTransparency = groupTransparency, ZIndex = tostring(object.ZIndex), Position = tostring(object.Position) }
+					pcall(function() interactable = tostring(object.Interactable) end)
+					return { Visible = tostring(object.Visible), Active = tostring(object.Active), Interactable = interactable, GroupTransparency = groupTransparency, ZIndex = tostring(object.ZIndex), Position = tostring(object.Position) }
 				end
 				return { Coach = objectValues(coachFrame), Next = objectValues(nextButton), Skip = objectValues(skipButton) }
 			end
 			local before = snapshot()
 			local repaired = {}
-			if coachFrame and not coachFrame.Visible then
-				coachFrame.Visible = true
-				table.insert(repaired, "coach")
+			if coachFrame then
+				if not coachFrame.Visible then coachFrame.Visible = true; table.insert(repaired, "coach-visible") end
+				if not coachFrame.Active then coachFrame.Active = true; table.insert(repaired, "coach-active") end
+				local coachInteractable = true
+				pcall(function() coachInteractable = coachFrame.Interactable end)
+				if not coachInteractable then setInteractable(coachFrame, true); table.insert(repaired, "coach-interactable") end
 			end
-			if skipButton and not skipButton.Visible then
-				skipButton.Visible = true
-				table.insert(repaired, "skip")
+			if skipButton then
+				if not skipButton.Visible then skipButton.Visible = true; table.insert(repaired, "skip-visible") end
+				local skipInteractable = true
+				pcall(function() skipInteractable = skipButton.Interactable end)
+				if not skipButton.Active or not skipInteractable then
+					setButtonEnabled(skipButton, true)
+					table.insert(repaired, "skip-enabled")
+				end
 			end
 			if current.advance == "next" and nextButton then
 				if not nextButton.Visible then nextButton.Visible = true; table.insert(repaired, "next-visible") end
-				if not nextButton.Active then nextButton.Active = true; table.insert(repaired, "next-active") end
-				local interactable = true
-				pcall(function() interactable = nextButton.Interactable end)
-				if not interactable then setInteractable(nextButton, true); table.insert(repaired, "next-interactable") end
+				local shouldEnableNext = current.id ~= "Grow" or growReady
+				local nextInteractable = true
+				pcall(function() nextInteractable = nextButton.Interactable end)
+				if nextButton.Active ~= shouldEnableNext or nextInteractable ~= shouldEnableNext then
+					setButtonEnabled(nextButton, shouldEnableNext)
+					table.insert(repaired, if shouldEnableNext then "next-enabled" else "next-disabled")
+				end
 			end
 			if #repaired > 0 then
 				local after = snapshot()
@@ -1248,8 +1582,8 @@ goToStep = function(index: number, expectedToken: number?, requestedExitReason: 
 				local function pair(group: string, property: string): string
 					return string.format("%s=%s->%s", property, before[group][property], after[group][property])
 				end
-				print(string.format("%s: [Tutorial] watchdog step=%s changed=%s coach{%s %s %s %s %s} NextButton{%s %s} SkipButton{%s %s}", Config.Game.DisplayName, current.id, repairs, pair("Coach", "Visible"), pair("Coach", "Active"), pair("Coach", "GroupTransparency"), pair("Coach", "ZIndex"), pair("Coach", "Position"), pair("Next", "Visible"), pair("Next", "Active"), pair("Skip", "Visible"), pair("Skip", "Active")))
-			end
+				print(string.format("%s: [Tutorial] watchdog step=%s changed=%s coach{%s %s %s %s %s %s} NextButton{%s %s %s} SkipButton{%s %s %s}", Config.Game.DisplayName, current.id, repairs, pair("Coach", "Visible"), pair("Coach", "Active"), pair("Coach", "Interactable"), pair("Coach", "GroupTransparency"), pair("Coach", "ZIndex"), pair("Coach", "Position"), pair("Next", "Visible"), pair("Next", "Active"), pair("Next", "Interactable"), pair("Skip", "Visible"), pair("Skip", "Active"), pair("Skip", "Interactable")))
+				end
 		end)
 	end, debug.traceback)
 	transitionRunning = false
@@ -1322,6 +1656,7 @@ end
 
 local function destroyActiveArena()
 	if activeArena then
+		clearArenaFx(activeArena)
 		activeArena:Destroy()
 		activeArena = nil
 	end
@@ -1359,6 +1694,11 @@ local function finishExit(token: number, toastText: string?, wasRealAbort: boole
 	activeOptionOrder = {}
 	roundOptionsReady = false
 	TutorialSpotlight.Hide(true)
+	hideHint()
+	if progressFrame then progressFrame.Visible = false end
+	progressStepIndex = 0
+	progressStepCount = 0
+	if coachScale then coachScale.Scale = 1 end
 	if coachFrame then
 		coachFrame.Active = false
 		setInteractable(coachFrame, false)
@@ -1511,7 +1851,7 @@ end
 local function prepareHighlightTargetEvent(state: string, cardId: string?)
 	if not active or exiting then return end
 	if currentStep and currentStep.id == "Review" and state == "Browsing" then
-		print(string.format("%s: [Tutorial] Return detected, back to Pick.", Config.Game.DisplayName))
+		if Config.Debug.Tutorial == true then print("[Tutorial] Return detected, back to Pick") end
 		local pickIndex = getStepIndex("Pick")
 		if pickIndex then goToStep(pickIndex, stepToken) end
 		return
@@ -1668,6 +2008,8 @@ local function startPrompt()
 	selectedCardId = nil
 	selectedOptionId = nil
 	tutorialResult = nil
+	finishConfettiPlayed = false
+	ruleConfettiPlayed = false
 	setCountdownButtonText(cancelButton, Config.Tutorial.Text.Cancel)
 	setCountdownButtonText(yesButton, Config.Tutorial.Text.Yes)
 	setCountdownButtonText(noButton, Config.Tutorial.Text.No)
@@ -1705,9 +2047,35 @@ local function startPrompt()
 	end
 end
 
+local function resolveGrowStyle(value: any, fallback: Enum.EasingStyle): Enum.EasingStyle
+	local ok, result = pcall(function()
+		if typeof(value) == "EnumItem" then return value end
+		if type(value) == "string" then return Enum.EasingStyle[value] end
+		return nil
+	end)
+	if ok and typeof(result) == "EnumItem" and result.EnumType == Enum.EasingStyle then return result end
+	return fallback
+end
+
+local function resolveGrowDirection(value: any, fallback: Enum.EasingDirection): Enum.EasingDirection
+	local ok, result = pcall(function()
+		if typeof(value) == "EnumItem" then return value end
+		if type(value) == "string" then return Enum.EasingDirection[value] end
+		return nil
+	end)
+	if ok and typeof(result) == "EnumItem" and result.EnumType == Enum.EasingDirection then return result end
+	return fallback
+end
+
+local function growEased(alpha: number, style: Enum.EasingStyle, direction: Enum.EasingDirection): number
+	local ok, value = pcall(function() return TweenService:GetValue(alpha, style, direction) end)
+	if ok and type(value) == "number" then return value end
+	local fallbackOk, fallback = pcall(function() return TweenService:GetValue(alpha, Enum.EasingStyle.Quad, Enum.EasingDirection.Out) end)
+	return if fallbackOk and type(fallback) == "number" then fallback else alpha
+end
+
 beginGrow = function(token: number)
 	if token ~= flowToken or not active or exiting then return end
-	TutorialSpotlight.Hide(true)
 	if uiController and type(uiController.SetState) == "function" then uiController.SetState("Grow") end
 	emitScoreUpdate()
 	local arena = activeArena
@@ -1716,31 +2084,220 @@ beginGrow = function(token: number)
 		exitTutorial("error", true, true)
 		return
 	end
-	local remaining = 0
-	local completed = false
-	local function finishGrowth()
-		if completed or token ~= flowToken or not active or exiting then return end
-		completed = true
+	cancelGrowAnimations()
+	growReady = false
+	if nextButton then setButtonEnabled(nextButton, false) end
+	growRunToken += 1
+	local runToken = growRunToken
+	local fxEnabled = Config.Tutorial.Grow.Fx == true
+	local growTime = math.max(0, tonumber(Config.Pillars.GrowTime) or 0)
+	local minimumFraction = math.clamp(tonumber(Config.Pillars.GrowMinFraction) or 0, 0, 1)
+	local maxRound = math.max(1, tonumber(Config.Scoring.MaxRound) or 1)
+	local growStyle = resolveGrowStyle(Config.Pillars.GrowEasing, Enum.EasingStyle.Quad)
+	local growDirection = resolveGrowDirection(Config.Pillars.GrowDirection, Enum.EasingDirection.Out)
+	local bounceConfig = Config.PillarFx and Config.PillarFx.Bounce or {}
+	local bounceTime = math.min(math.max(0, tonumber(bounceConfig.Time) or 0), math.max(0, (tonumber(Config.Timing.GrowHold) or 0) - 0.2))
+	local bounceHeight = math.max(0, tonumber(bounceConfig.Height) or 0)
+	local squashConfig = bounceConfig.SquashStretch or {}
+	local squashEnabled = squashConfig.Enabled == true
+	local stretchWidth = if squashEnabled then math.max(0.01, tonumber(squashConfig.StretchWidth) or 1.04) else 1
+	local squashWidth = if squashEnabled then math.max(0.01, tonumber(squashConfig.SquashWidth) or 0.96) else 1
+	local states: {{[string]: any}} = {}
+	local outstanding = 0
+	local function setPillar(state: {[string]: any}, size: Vector3)
+		if not state.Part.Parent then return end
+		state.Part.Size = size
+		state.Part.CFrame = CFrame.new(state.X, state.Bottom + size.Y * 0.5, state.Z) * state.Rotation
+		placeAvatar(arena :: Model, activeAvatar)
 	end
-	for _, participant in ipairs(localParticipants) do
-		local pillar = pillars:FindFirstChild("Pillar_" .. tostring(participant.PillarIndex))
-		if pillar and pillar:IsA("BasePart") then
-			local bottom = pillar.Position.Y - pillar.Size.Y * 0.5
-			local height = math.clamp(Config.Pillars.BaseHeight + participant.Score * Config.Pillars.StudsPerPoint, Config.Pillars.BaseHeight, Config.Pillars.MaxHeight)
-			local targetSize = Vector3.new(pillar.Size.X, height, pillar.Size.Z)
-			local targetCFrame = CFrame.new(pillar.Position.X, bottom + height * 0.5, pillar.Position.Z) * pillar.CFrame.Rotation
-			remaining += 1
-			local tween = addTween(TweenService:Create(pillar, TweenInfo.new(Config.Pillars.GrowTime, Config.UI.Open.Style, Config.UI.Open.Direction), { Size = targetSize, CFrame = targetCFrame }))
-			tween.Completed:Once(function(playbackState)
-				if playbackState ~= Enum.PlaybackState.Completed then return end
-				remaining -= 1
-				if remaining <= 0 then finishGrowth() end
-			end)
-			tween:Play()
+	local function playFx(functionName: string, pillar: BasePart, ...: any)
+		local method = (PillarFx :: any)[functionName]
+		if type(method) == "function" then pcall(method, pillar, ...) end
+	end
+	local function addGrowState(participant: {[string]: any})
+		local candidate = pillars:FindFirstChild("Pillar_" .. tostring(participant.PillarIndex))
+		if not candidate or not candidate:IsA("BasePart") then return end
+		local pillar = candidate :: BasePart
+		local baseSize = pillar.Size
+		local targetHeight = math.clamp(Config.Pillars.BaseHeight + participant.Score * Config.Pillars.StudsPerPoint, Config.Pillars.BaseHeight, Config.Pillars.MaxHeight)
+		local bottom = pillar.Position.Y - baseSize.Y * 0.5
+		local scoreFraction = math.clamp((tonumber(participant.Score) or 0) / maxRound, 0, 1)
+		local duration = growTime * (minimumFraction + (1 - minimumFraction) * scoreFraction)
+		local state = {
+			Participant = participant,
+			Part = pillar,
+			BaseSize = Vector3.new(baseSize.X, targetHeight, baseSize.Z),
+			TargetHeight = targetHeight,
+			Bottom = bottom,
+			X = pillar.Position.X,
+			Z = pillar.Position.Z,
+			Rotation = pillar.CFrame.Rotation,
+			StartHeight = baseSize.Y,
+			GrowDuration = duration,
+			Elapsed = 0,
+			Phase = "grow",
+			PhaseElapsed = 0,
+			PhaseDuration = 0,
+			PhaseStart = baseSize,
+			PhaseTarget = baseSize,
+			Done = false,
+			FxStarted = false,
+			Landed = false,
+		}
+		if math.abs(targetHeight - baseSize.Y) < 0.001 then
+			state.Done = true
+		else
+			outstanding += 1
+			if fxEnabled then
+				playFx("StartGrow", pillar)
+				state.FxStarted = true
+				if Config.Debug.Tutorial == true then print(string.format("%s: [Tutorial] grow fx start %s", Config.Game.DisplayName, pillar.Name)) end
+			end
+		end
+		table.insert(states, state)
+		table.insert(growConnections, pillar:GetPropertyChangedSignal("Size"):Connect(function()
+			if runToken == growRunToken and activeAvatar and arena then placeAvatar(arena, activeAvatar) end
+		end))
+	end
+	for _, participant in ipairs(localParticipants) do addGrowState(participant) end
+
+	local function crownLeaders()
+		if not fxEnabled then return end
+		local highest = 0
+		for _, state in ipairs(states) do
+			highest = math.max(highest, tonumber(state.Participant.Score) or 0)
+		end
+		if highest <= 0 then return end
+		for _, state in ipairs(states) do
+			if (tonumber(state.Participant.Score) or 0) == highest then
+				local head = nil
+				if Config.Tutorial.ShowAvatar == true and state.Participant.Id == "T_YOU" and activeAvatar then
+					local foundHead = activeAvatar:FindFirstChild("Head")
+					if foundHead and foundHead:IsA("BasePart") then head = foundHead end
+				end
+				playFx("SetCrown", state.Part, true, state.Participant.Score, head)
+				if Config.Debug.Tutorial == true then
+					print(string.format("%s: [Tutorial] crown %s anchor=%s", Config.Game.DisplayName, state.Part.Name, if head then "head" else "none"))
+				end
+			end
 		end
 	end
-	if remaining == 0 then finishGrowth()
-	else schedule(Config.Pillars.GrowTime + 0.15, token, finishGrowth) end
+
+	local function finishGrow(failsafe: boolean?)
+		if runToken ~= growRunToken or token ~= flowToken or not active or exiting or growReady then return end
+		for _, connection in ipairs(growConnections) do connection:Disconnect() end
+		table.clear(growConnections)
+		for _, tween in ipairs(growTweens) do pcall(function() tween:Cancel() end) end
+		table.clear(growTweens)
+		if failsafe then
+			for _, state in ipairs(states) do
+				if not state.Done then
+					setPillar(state, state.BaseSize)
+					if fxEnabled and state.FxStarted then
+						playFx("StopGrow", state.Part)
+						playFx("Landed", state.Part)
+						state.FxStarted = false
+						state.Landed = true
+						if Config.Debug.Tutorial == true then print(string.format("%s: [Tutorial] grow fx landed %s", Config.Game.DisplayName, state.Part.Name)) end
+					end
+					state.Done = true
+				end
+			end
+		end
+		growReady = true
+		crownLeaders()
+		if currentStep and currentStep.id == "Grow" and nextButton then
+			nextButton.Visible = true
+			setButtonEnabled(nextButton, true)
+		end
+		if Config.Debug.Tutorial == true then print(string.format("%s: [Tutorial] grow complete failsafe=%s", Config.Game.DisplayName, tostring(failsafe == true))) end
+	end
+
+	local function beginBounce(state: {[string]: any})
+		if not fxEnabled or not bounceConfig.Enabled or bounceHeight <= 0 or bounceTime <= 0 then
+			state.Done = true
+			outstanding -= 1
+			return
+		end
+		state.Phase = "rise"
+		state.PhaseElapsed = 0
+		state.PhaseDuration = bounceTime * 0.4
+		state.PhaseStart = state.BaseSize
+		state.PhaseTarget = Vector3.new(state.BaseSize.X * stretchWidth, state.TargetHeight + bounceHeight, state.BaseSize.Z * stretchWidth)
+	end
+
+	local function beginLanding(state: {[string]: any})
+		setPillar(state, state.BaseSize)
+		if fxEnabled and state.FxStarted then
+			playFx("StopGrow", state.Part)
+			playFx("Landed", state.Part)
+			state.FxStarted = false
+			state.Landed = true
+			if Config.Debug.Tutorial == true then print(string.format("%s: [Tutorial] grow fx landed %s", Config.Game.DisplayName, state.Part.Name)) end
+		end
+		beginBounce(state)
+	end
+
+	local function completeState(state: {[string]: any})
+		setPillar(state, state.BaseSize)
+		state.Done = true
+		outstanding -= 1
+	end
+
+	local function tickState(state: {[string]: any}, dt: number)
+		if state.Done then return end
+		if not state.Part.Parent then
+			state.Done = true
+			outstanding -= 1
+			return
+		end
+		if state.Phase == "grow" then
+			state.Elapsed += dt
+			local alpha = if state.GrowDuration > 0 then math.clamp(state.Elapsed / state.GrowDuration, 0, 1) else 1
+			local eased = growEased(alpha, growStyle, growDirection)
+			local height = state.StartHeight + (state.TargetHeight - state.StartHeight) * eased
+			setPillar(state, Vector3.new(state.BaseSize.X, height, state.BaseSize.Z))
+			if alpha >= 1 then beginLanding(state) end
+			return
+		end
+		state.PhaseElapsed += dt
+		local alpha = if state.PhaseDuration > 0 then math.clamp(state.PhaseElapsed / state.PhaseDuration, 0, 1) else 1
+		local phaseStyle = if state.Phase == "settle" then resolveGrowStyle(bounceConfig.SettleEasing, Enum.EasingStyle.Quad) else resolveGrowStyle(bounceConfig.RiseEasing, Enum.EasingStyle.Quad)
+		local phaseDirection = if state.Phase == "settle" then Enum.EasingDirection.In else Enum.EasingDirection.Out
+		local eased = growEased(alpha, phaseStyle, phaseDirection)
+		local fromSize = state.PhaseStart
+		local toSize = state.PhaseTarget
+		local sizeNow = fromSize:Lerp(toSize, eased)
+		setPillar(state, sizeNow)
+		if alpha < 1 then return end
+		setPillar(state, toSize)
+		if state.Phase == "rise" then
+			state.Phase = "settle"
+			state.PhaseElapsed = 0
+			state.PhaseDuration = bounceTime * 0.4
+			state.PhaseStart = toSize
+			state.PhaseTarget = Vector3.new(state.BaseSize.X * squashWidth, state.TargetHeight, state.BaseSize.Z * squashWidth)
+		elseif state.Phase == "settle" then
+			state.Phase = "relax"
+			state.PhaseElapsed = 0
+			state.PhaseDuration = bounceTime * 0.2
+			state.PhaseStart = toSize
+			state.PhaseTarget = state.BaseSize
+		else
+			completeState(state)
+		end
+	end
+
+	if outstanding == 0 then
+		finishGrow(false)
+	else
+		growConnections[#growConnections + 1] = RunService.Heartbeat:Connect(function(dt)
+			if runToken ~= growRunToken or token ~= flowToken or not active or exiting then return end
+			for _, state in ipairs(states) do tickState(state, dt) end
+			if outstanding <= 0 then finishGrow(false) end
+		end)
+		schedule(growTime + 2, token, function() finishGrow(true) end)
+	end
 end
 
 onNextActivated = function(expectedToken: number?)
@@ -1750,6 +2307,7 @@ onNextActivated = function(expectedToken: number?)
 	if clickToken ~= stepToken then return end
 	local step = currentStep
 	if step.advance ~= "next" then return end
+	if step.id == "Grow" and not growReady then return end
 	local nextIndex = resolveStepIndexAfterNext(step)
 	if nextIndex then goToStep(nextIndex, clickToken) end
 end
@@ -1792,7 +2350,6 @@ onTutorialSend = function(name: string, payload: any)
 		tutorialResult = results[1]
 		uiController.Emit("RoundReveal", {
 			round = 1,
-			isPractice = false,
 			ruleText = tutorialData.RuleText,
 			correctOptionId = tutorialData.CorrectOptionId,
 			results = results,
@@ -1843,6 +2400,7 @@ local function initializeReferences(screenGui: ScreenGui): boolean
 	enforceCoachLayer()
 	setRootZ(confirmFrame, Config.Tutorial.ZIndex.Confirm)
 	setRootZ(fadeFrame, Config.Tutorial.ZIndex.Fade)
+	createCoachVisuals()
 	TutorialSpotlight.Init(gui)
 	for _, button in ipairs({ cancelButton, yesButton, noButton, nextButton, skipButton }) do
 		if button and uiAnimator and type(uiAnimator.BindButton) == "function" then uiAnimator.BindButton(button) end
@@ -1869,6 +2427,7 @@ local function initializeReferences(screenGui: ScreenGui): boolean
 		local clickedToken = stepToken
 		onSkipTutorial(clickedToken)
 	end))
+	table.insert(connections, UserInputService.InputBegan:Connect(onWrongClickInput))
 	if coachFrame then
 		coachViewportConnection = nil
 	end
@@ -1965,6 +2524,12 @@ function TutorialController.Destroy()
 	cancelScheduled()
 	cancelTweenList()
 	TutorialSpotlight.Destroy()
+	if progressFrame then progressFrame:Destroy(); progressFrame = nil end
+	table.clear(progressDots)
+	if hintLabel then hintLabel:Destroy(); hintLabel = nil end
+	progressStepIndex = 0
+	progressStepCount = 0
+	if coachScale then coachScale.Scale = 1 end
 	gui = nil
 end
 

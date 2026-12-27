@@ -8,21 +8,36 @@ local TutorialSpotlight = {}
 local gui: ScreenGui? = nil
 local root: Frame? = nil
 local dimFrames: {Frame} = {}
+local blockFrames: {Frame} = {}
 local ring: Frame? = nil
 local ringStroke: UIStroke? = nil
-local pointer: TextLabel? = nil
+local hand: GuiObject? = nil
+local handImage: ImageLabel? = nil
+local handLabel: TextLabel? = nil
+local handScale: UIScale? = nil
+local handBobValue: NumberValue? = nil
+local handBobConnection: RBXScriptConnection? = nil
+local handBase = Vector2.zero
+local handDirection = Vector2.zero
+local handBobDistance = 0
+local handTapClock = 0
+local handTapRunning = false
+local handAllowed = true
+local handShowing = false
+local handWantedByStep = false
 local holeSink: Frame? = nil
 local renderConnection: RBXScriptConnection? = nil
 local activeTweens: {Tween} = {}
 local targets: {any} = {}
 local settings: {[string]: any} = {}
 local currentHole: {X: number, Y: number, W: number, H: number}? = nil
+local holeTransitionFrom: {X: number, Y: number, W: number, H: number}? = nil
+local holeTransitionStarted = 0
+local holeTransitionActive = false
 local currentDimTransparency = 1
 local lastResolvedAt = 0
 local showing = false
 local token = 0
-local pointerClock = 0
-local pointerBase = Vector2.zero
 local markerTarget: any = nil
 local coachRectProvider: (() -> any)? = nil
 local clippedCallback: ((GuiObject) -> ())? = nil
@@ -34,6 +49,10 @@ local stepRunToken = "0"
 local loggedTargetStates: {[string]: string} = {}
 local loggedVisualState = ""
 local warnedShowErrors: {[string]: boolean} = {}
+local confettiFrames: {Frame} = {}
+local confettiConnection: RBXScriptConnection? = nil
+local confettiParticles: {{Frame: Frame, Position: Vector2, Velocity: Vector2, Rotation: number, Spin: number, Age: number, Duration: number}} = {}
+local confettiToken = 0
 
 local function cancelTweens()
 	local pending = table.clone(activeTweens)
@@ -55,6 +74,134 @@ end
 local function setFrameRect(frame: GuiObject, x: number, y: number, width: number, height: number)
 	frame.Position = UDim2.fromOffset(x, y)
 	frame.Size = UDim2.fromOffset(math.max(0, width), math.max(0, height))
+end
+
+local function trackTween(tween: Tween): Tween
+	table.insert(activeTweens, tween)
+	tween.Completed:Once(function()
+		local index = table.find(activeTweens, tween)
+		if index then table.remove(activeTweens, index) end
+	end)
+	return tween
+end
+
+local function setHandTransparency(value: number)
+	if handLabel then handLabel.TextTransparency = value end
+	if handImage then handImage.ImageTransparency = value end
+end
+
+local function fadeHand(visible: boolean)
+	if not hand then return end
+	if visible == handShowing then return end
+	handShowing = visible
+	if visible then
+		hand.Visible = true
+		setHandTransparency(1)
+		local duration = math.max(0, tonumber(settings.FadeTime) or Config.Tutorial.Spotlight.FadeTime)
+		if duration <= 0 or Config.UI.Enabled ~= true then
+			setHandTransparency(0)
+			return
+		end
+		local target = if handLabel then handLabel else handImage
+		local tween = trackTween(TweenService:Create(target :: Instance, TweenInfo.new(duration, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
+			[if handLabel then "TextTransparency" else "ImageTransparency"] = 0,
+		}))
+		tween:Play()
+	else
+		local duration = math.max(0, tonumber(settings.FadeTime) or Config.Tutorial.Spotlight.FadeTime)
+		if duration <= 0 or Config.UI.Enabled ~= true or not hand.Parent then
+			setHandTransparency(1)
+			hand.Visible = false
+			return
+		end
+		local target = if handLabel then handLabel else handImage
+		local tween = trackTween(TweenService:Create(target :: Instance, TweenInfo.new(duration, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
+			[if handLabel then "TextTransparency" else "ImageTransparency"] = 1,
+		}))
+		tween.Completed:Once(function(playbackState)
+			if playbackState == Enum.PlaybackState.Completed and not handShowing and hand then hand.Visible = false end
+		end)
+		tween:Play()
+	end
+end
+
+local function handWanted(): boolean
+	if not handAllowed or not Config.Tutorial.Hand or Config.Tutorial.Hand.Enabled ~= true then return false end
+	if settings.HandOverride ~= nil then return settings.HandOverride == true end
+	if #targets == 0 then return false end
+	if tostring(Config.Tutorial.Hand.Mode or "Interactive") == "All" then return true end
+	if settings.Advance == "event" or settings.HandPrompt == true then return true end
+	for _, entry in ipairs(targets) do
+		local name = if type(entry) == "table" then entry.token else nil
+		if name == "ReturnButton" then return true end
+	end
+	return false
+end
+
+local function setHandPosition(rect: {X: number, Y: number, W: number, H: number})
+	if not root or not hand then return end
+	local size = math.max(1, tonumber(Config.Tutorial.Hand.Size) or 56)
+	local gap = math.max(0, tonumber(Config.Tutorial.Hand.Gap) or 10)
+	local view = root.AbsoluteSize
+	local choices = {
+		{ Side = "below", Space = view.Y - (rect.Y + rect.H), Position = Vector2.new(rect.X + rect.W * 0.5, rect.Y + rect.H + gap + size * 0.5), Rotation = 0 },
+		{ Side = "above", Space = rect.Y, Position = Vector2.new(rect.X + rect.W * 0.5, rect.Y - gap - size * 0.5), Rotation = 180 },
+		{ Side = "right", Space = view.X - (rect.X + rect.W), Position = Vector2.new(rect.X + rect.W + gap + size * 0.5, rect.Y + rect.H * 0.5), Rotation = -90 },
+		{ Side = "left", Space = rect.X, Position = Vector2.new(rect.X - gap - size * 0.5, rect.Y + rect.H * 0.5), Rotation = 90 },
+	}
+	local chosen = choices[1]
+	for index = 2, #choices do
+		if choices[index].Space > chosen.Space then chosen = choices[index] end
+	end
+	local half = size * 0.5
+	handBase = Vector2.new(
+		math.clamp(chosen.Position.X, half, math.max(half, view.X - half)),
+		math.clamp(chosen.Position.Y, half, math.max(half, view.Y - half))
+	)
+	local towardTarget = Vector2.new(rect.X + rect.W * 0.5, rect.Y + rect.H * 0.5) - handBase
+	handDirection = if towardTarget.Magnitude > 0 then towardTarget.Unit else Vector2.new(0, -1)
+	handBobDistance = math.max(0, tonumber(Config.Tutorial.Hand.BobDistance) or 10)
+	hand.Size = UDim2.fromOffset(size, size)
+	hand.Rotation = chosen.Rotation
+	local bob = if Config.UI.ReducedMotion == true then 0 else (handBobValue and handBobValue.Value or 0)
+	hand.Position = UDim2.fromOffset(handBase.X + handDirection.X * handBobDistance * bob, handBase.Y + handDirection.Y * handBobDistance * bob)
+end
+
+local function updateHand(dt: number)
+	local wanted = handWanted() and currentHole ~= nil
+	fadeHand(wanted)
+	if not wanted or not currentHole or not hand then return end
+	setHandPosition(currentHole)
+	if Config.UI.ReducedMotion == true then
+		if handScale then handScale.Scale = 1 end
+		return
+	end
+	handTapClock += math.max(0, dt)
+	local tapEvery = math.max(0, tonumber(Config.Tutorial.Hand.TapEvery) or 1.4)
+	if not handTapRunning and tapEvery > 0 and handTapClock >= tapEvery and handScale then
+		handTapClock = 0
+		handTapRunning = true
+		local tapTime = math.max(0.01, tonumber(Config.Tutorial.Hand.TapTime) or 0.12)
+		local tapScale = math.max(0.1, tonumber(Config.Tutorial.Hand.TapScale) or 0.85)
+		local shrink = trackTween(TweenService:Create(handScale, TweenInfo.new(tapTime, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), { Scale = tapScale }))
+		shrink.Completed:Once(function(playbackState)
+			if playbackState ~= Enum.PlaybackState.Completed or not handShowing or not handScale then handTapRunning = false; return end
+			local grow = trackTween(TweenService:Create(handScale, TweenInfo.new(tapTime, Enum.EasingStyle.Back, Enum.EasingDirection.Out), { Scale = 1 }))
+			grow.Completed:Once(function() handTapRunning = false end)
+			grow:Play()
+		end)
+		shrink:Play()
+	end
+end
+
+local function destroyConfetti()
+	confettiToken += 1
+	if confettiConnection then confettiConnection:Disconnect(); confettiConnection = nil end
+	for _, particle in ipairs(confettiFrames) do
+		if particle.Parent then particle:Destroy() end
+	end
+	table.clear(confettiFrames)
+	table.clear(confettiParticles)
 end
 
 local function intersect(rect: {X: number, Y: number, W: number, H: number}, clip: {X: number, Y: number, W: number, H: number}): {X: number, Y: number, W: number, H: number}?
@@ -211,9 +358,9 @@ local function reportTargetDetails(details: {{[string]: any}})
 		if loggedTargetStates[key] ~= signature then
 			loggedTargetStates[key] = signature
 			if detail.Rect then
-				print(string.format("%s: [Tutorial] step=%s target=%s resolved=yes reason=none fullName=%s rect=(%.1f,%.1f,%.1f,%.1f) dim=%s ring=%s pointer=%s", Config.Game.DisplayName, stepName, detail.Token, detail.Target:GetFullName(), detail.Rect.X, detail.Rect.Y, detail.Rect.W, detail.Rect.H, tostring(root and root.Visible), tostring(ring and ring.Visible), tostring(pointer and pointer.Visible)))
+				print(string.format("%s: [Tutorial] step=%s target=%s resolved=yes reason=none fullName=%s rect=(%.1f,%.1f,%.1f,%.1f) dim=%s ring=%s hand=%s", Config.Game.DisplayName, stepName, detail.Token, detail.Target:GetFullName(), detail.Rect.X, detail.Rect.Y, detail.Rect.W, detail.Rect.H, tostring(root and root.Visible), tostring(ring and ring.Visible), tostring(hand and hand.Visible)))
 			else
-				print(string.format("%s: [Tutorial] step=%s target=%s resolved=no reason=%s fullName=%s rect=none path=%s dim=%s ring=%s pointer=%s", Config.Game.DisplayName, stepName, detail.Token, tostring(detail.Reason), tostring(detail.FullName or "nil"), detail.Path, tostring(root and root.Visible), tostring(ring and ring.Visible), tostring(pointer and pointer.Visible)))
+				print(string.format("%s: [Tutorial] step=%s target=%s resolved=no reason=%s fullName=%s rect=none path=%s dim=%s ring=%s hand=%s", Config.Game.DisplayName, stepName, detail.Token, tostring(detail.Reason), tostring(detail.FullName or "nil"), detail.Path, tostring(root and root.Visible), tostring(ring and ring.Visible), tostring(hand and hand.Visible)))
 			end
 		end
 	end
@@ -272,6 +419,10 @@ local function setBlocking(block: boolean, interactive: boolean)
 	local hasHole = currentHole ~= nil
 	local mayBlock = showing and block and hasHole
 	for _, frame in ipairs(dimFrames) do
+		frame.Active = false
+		setInteractable(frame, false)
+	end
+	for _, frame in ipairs(blockFrames) do
 		local shouldBlock = mayBlock
 		if shouldBlock and coachRect and overlaps(frameRect(frame), coachRect) then shouldBlock = false end
 		frame.Active = shouldBlock
@@ -294,8 +445,10 @@ local function arrangeDim(hole: {X: number, Y: number, W: number, H: number}?)
 	if not hole then
 		setFrameRect(dimFrames[1], 0, 0, width, height)
 		for index = 2, 4 do setFrameRect(dimFrames[index], 0, 0, 0, 0) end
+		setFrameRect(blockFrames[1], 0, 0, width, height)
+		for index = 2, 4 do setFrameRect(blockFrames[index], 0, 0, 0, 0) end
 		if ring then ring.Visible = false end
-		if pointer then pointer.Visible = false end
+		if hand then hand.Visible = false end
 		if holeSink then
 			holeSink.Visible = false
 			holeSink.Active = false
@@ -313,25 +466,13 @@ local function arrangeDim(hole: {X: number, Y: number, W: number, H: number}?)
 	setFrameRect(dimFrames[2], 0, bottom, width, height - bottom)
 	setFrameRect(dimFrames[3], 0, verticalStart, left, verticalEnd - verticalStart)
 	setFrameRect(dimFrames[4], right, verticalStart, width - right, verticalEnd - verticalStart)
+	setFrameRect(blockFrames[1], 0, 0, width, top)
+	setFrameRect(blockFrames[2], 0, bottom, width, height - bottom)
+	setFrameRect(blockFrames[3], 0, verticalStart, left, verticalEnd - verticalStart)
+	setFrameRect(blockFrames[4], right, verticalStart, width - right, verticalEnd - verticalStart)
 	if ring then
 		ring.Visible = settings.Ring == true
 		setFrameRect(ring, left, top, right - left, bottom - top)
-	end
-	if pointer then
-		pointer.Visible = settings.Pointer == true
-		local markerRect: {X: number, Y: number, W: number, H: number}? = nil
-		if type(markerTarget) == "function" then local ok, result = pcall(markerTarget); if ok and typeof(result) == "Instance" and result:IsA("GuiObject") then markerRect = rectForTarget(result) end end
-		local x: number
-		local y: number
-		if markerRect then
-			x = math.clamp(markerRect.X + markerRect.W * 0.5, left, right)
-			y = math.clamp(markerRect.Y, top, bottom)
-		else
-			x = (left + right) * 0.5
-			y = math.clamp(top, top, bottom)
-		end
-		pointerBase = Vector2.new(x, y)
-		pointer.Position = UDim2.fromOffset(x, y)
 	end
 	if holeSink then
 		local center = Vector2.new((left + right) * 0.5, (top + bottom) * 0.5)
@@ -353,7 +494,6 @@ local function configure(opts: {[string]: any}?)
 		Follow = tonumber(source.Follow) or defaults.Follow,
 		FadeTime = tonumber(source.FadeTime) or defaults.FadeTime,
 		Block = if blockValue == nil then defaults.Block else blockValue == true,
-		Advance = source.advance or source.Advance,
 		UnblockAfter = tonumber(source.UnblockAfter) or defaults.UnblockAfter,
 		WaitTarget = tonumber(source.WaitTarget) or defaults.WaitTarget,
 		Ring = if source.Ring == nil then defaults.Ring else source.Ring == true,
@@ -361,9 +501,10 @@ local function configure(opts: {[string]: any}?)
 		RingThickness = tonumber(source.RingThickness) or defaults.RingThickness,
 		RingCorner = tonumber(source.RingCorner) or defaults.RingCorner,
 		RingPulse = tonumber(source.RingPulse) or defaults.RingPulse,
-		Pointer = if source.Pointer == nil then defaults.Pointer else source.Pointer == true,
-		PointerText = source.PointerText or defaults.PointerText,
 		Interactive = if interactiveValue == nil then defaults.Interactive else interactiveValue == true,
+		Advance = source.advance or source.Advance,
+		HandOverride = source.handOverride,
+		HandPrompt = source.handPrompt == true,
 		Instant = source.Instant == nil and defaults.Instant == true or source.Instant == true,
 	}
 end
@@ -384,9 +525,11 @@ local function setFullScreenDim()
 		setInteractable(frame, false)
 	end
 	if ring then ring.Visible = false end
-	if pointer then pointer.Visible = false; pointer.TextTransparency = 0 end
+	if hand then fadeHand(false) end
 	if holeSink then holeSink.Visible = false; holeSink.Active = false; setInteractable(holeSink, false) end
 	currentHole = nil
+	holeTransitionActive = false
+	holeTransitionFrom = nil
 end
 
 local function renderStep(dt: number, activeToken: number)
@@ -435,10 +578,29 @@ local function renderStep(dt: number, activeToken: number)
 	end
 	if not currentHole or not hole then
 		currentHole = if hole then table.clone(hole) else nil
+	elseif settings.Instant == true or Config.UI.Enabled ~= true or Config.UI.ReducedMotion == true then
+		currentHole = table.clone(hole)
+		holeTransitionActive = false
+		holeTransitionFrom = nil
+	elseif holeTransitionActive and holeTransitionFrom then
+		local holeTime = math.max(0, tonumber(Config.Tutorial.Transition.HoleTime) or 0.25)
+		local linearAlpha = if holeTime > 0 then math.clamp((os.clock() - holeTransitionStarted) / holeTime, 0, 1) else 1
+		local easeOk, easedAlpha = pcall(function()
+			return TweenService:GetValue(linearAlpha, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
+		end)
+		local alpha = if easeOk and type(easedAlpha) == "number" then easedAlpha else linearAlpha
+		currentHole = {
+			X = holeTransitionFrom.X + (hole.X - holeTransitionFrom.X) * alpha,
+			Y = holeTransitionFrom.Y + (hole.Y - holeTransitionFrom.Y) * alpha,
+			W = holeTransitionFrom.W + (hole.W - holeTransitionFrom.W) * alpha,
+			H = holeTransitionFrom.H + (hole.H - holeTransitionFrom.H) * alpha,
+		}
+		if linearAlpha >= 1 then
+			holeTransitionActive = false
+			holeTransitionFrom = nil
+		end
 	else
-		local alpha = if Config.UI.Enabled ~= true or Config.UI.ReducedMotion == true or settings.Instant == true
-			then 1
-			else 1 - math.exp(-math.max(0, tonumber(settings.Follow) or 14) * math.max(0, dt))
+		local alpha = 1 - math.exp(-math.max(0, tonumber(settings.Follow) or 14) * math.max(0, dt))
 		currentHole = {
 			X = currentHole.X + (hole.X - currentHole.X) * alpha,
 			Y = currentHole.Y + (hole.Y - currentHole.Y) * alpha,
@@ -447,16 +609,9 @@ local function renderStep(dt: number, activeToken: number)
 		}
 	end
 	arrangeDim(currentHole)
-	if pointer and pointer.Visible then
-		if Config.UI.Enabled == true and Config.UI.ReducedMotion ~= true then
-			pointerClock += dt
-			pointer.Position = UDim2.fromOffset(pointerBase.X, pointerBase.Y + math.sin(pointerClock * 5) * 4)
-		else
-			pointer.Position = UDim2.fromOffset(pointerBase.X, pointerBase.Y)
-		end
-	end
+	updateHand(dt)
 	reportTargetDetails(details)
-	local visualState = string.format("dim=%s ring=%s pointer=%s hole=%s", tostring(root.Visible and dimFrames[1].Visible), tostring(ring and ring.Visible), tostring(pointer and pointer.Visible), tostring(currentHole ~= nil))
+	local visualState = string.format("dim=%s ring=%s hand=%s hole=%s", tostring(root.Visible and dimFrames[1].Visible), tostring(ring and ring.Visible), tostring(hand and hand.Visible), tostring(currentHole ~= nil))
 	if Config.Debug.Tutorial == true and visualState ~= loggedVisualState then
 		loggedVisualState = visualState
 		print(string.format("%s: [Tutorial] step=%s visual %s", Config.Game.DisplayName, stepName, visualState))
@@ -494,10 +649,20 @@ function TutorialSpotlight.Init(screenGui: ScreenGui)
 	root = spotlightRoot
 
 	table.clear(dimFrames)
-	for _, name in ipairs({ "DimTop", "DimBottom", "DimLeft", "DimRight" }) do
+	table.clear(blockFrames)
+	for index, name in ipairs({ "DimTop", "DimBottom", "DimLeft", "DimRight" }) do
 		local frame = makeDim(name)
 		frame.Parent = spotlightRoot
 		table.insert(dimFrames, frame)
+		local blocker = Instance.new("Frame")
+		blocker.Name = "InputBlocker" .. tostring(index)
+		blocker.BackgroundTransparency = 1
+		blocker.BorderSizePixel = 0
+		blocker.Active = false
+		setInteractable(blocker, false)
+		blocker.ZIndex = Config.Tutorial.ZIndex.Spotlight + 1
+		blocker.Parent = spotlightRoot
+		table.insert(blockFrames, blocker)
 	end
 	local ringFrame = Instance.new("Frame")
 	ringFrame.Name = "Ring"
@@ -505,7 +670,7 @@ function TutorialSpotlight.Init(screenGui: ScreenGui)
 	ringFrame.BorderSizePixel = 0
 	ringFrame.Active = false
 	setInteractable(ringFrame, false)
-	ringFrame.ZIndex = Config.Tutorial.ZIndex.Spotlight + 1
+	ringFrame.ZIndex = Config.Tutorial.ZIndex.Spotlight + 2
 	ringFrame.Visible = false
 	ringFrame.Parent = spotlightRoot
 	local corner = Instance.new("UICorner")
@@ -519,22 +684,57 @@ function TutorialSpotlight.Init(screenGui: ScreenGui)
 	ring = ringFrame
 	ringStroke = stroke
 
-	local pointerLabel = Instance.new("TextLabel")
-	pointerLabel.Name = "Pointer"
-	pointerLabel.BackgroundTransparency = 1
-	pointerLabel.BorderSizePixel = 0
-	pointerLabel.Active = false
-	setInteractable(pointerLabel, false)
-	pointerLabel.Size = UDim2.fromOffset(36, 36)
-	pointerLabel.AnchorPoint = Vector2.new(0.5, 0.5)
-	pointerLabel.Font = Enum.Font.GothamBold
-	pointerLabel.TextSize = 28
-	pointerLabel.TextColor3 = Config.Tutorial.Spotlight.RingColor
-	pointerLabel.Text = Config.Tutorial.Spotlight.PointerText
-	pointerLabel.ZIndex = Config.Tutorial.ZIndex.Spotlight + 2
-	pointerLabel.Visible = false
-	pointerLabel.Parent = spotlightRoot
-	pointer = pointerLabel
+	local handConfig = Config.Tutorial.Hand
+	local imageId = tostring(handConfig.ImageId or "")
+	local createdHand: GuiObject
+	if imageId ~= "" then
+		local image = Instance.new("ImageLabel")
+		image.Name = "TutorialHand"
+		image.BackgroundTransparency = 1
+		image.BorderSizePixel = 0
+		image.Image = if string.match(imageId, "^%d+$") then "rbxassetid://" .. imageId else imageId
+		image.ImageTransparency = 1
+		image.Size = UDim2.fromOffset(handConfig.Size, handConfig.Size)
+		image.Active = false
+		setInteractable(image, false)
+		image.AnchorPoint = Vector2.new(0.5, 0.5)
+		image.ZIndex = Config.Tutorial.ZIndex.Spotlight + 3
+		image.Visible = false
+		image.Parent = spotlightRoot
+		handImage = image
+		createdHand = image
+	else
+		local label = Instance.new("TextLabel")
+		label.Name = "TutorialHand"
+		label.BackgroundTransparency = 1
+		label.BorderSizePixel = 0
+		label.Text = tostring(handConfig.Emoji or "👆")
+		label.TextScaled = true
+		label.Font = Enum.Font.GothamBold
+		label.TextColor3 = Color3.new(1, 1, 1)
+		label.TextTransparency = 1
+		label.Size = UDim2.fromOffset(handConfig.Size, handConfig.Size)
+		label.Active = false
+		setInteractable(label, false)
+		label.AnchorPoint = Vector2.new(0.5, 0.5)
+		label.ZIndex = Config.Tutorial.ZIndex.Spotlight + 3
+		label.Visible = false
+		label.Parent = spotlightRoot
+		handLabel = label
+		createdHand = label
+	end
+	hand = createdHand
+	local scale = Instance.new("UIScale")
+	scale.Name = "TutorialHandScale"
+	scale.Scale = 1
+	scale.Parent = createdHand
+	handScale = scale
+	handBobValue = Instance.new("NumberValue")
+	handBobValue.Value = 0
+	handBobConnection = handBobValue.Changed:Connect(function(value)
+		if not hand or not hand.Visible then return end
+		hand.Position = UDim2.fromOffset(handBase.X + handDirection.X * handBobDistance * value, handBase.Y + handDirection.Y * handBobDistance * value)
+	end)
 
 	local sink = Instance.new("Frame")
 	sink.Name = "HoleSink"
@@ -550,6 +750,7 @@ end
 
 local function showInternal(targetList: {any}, opts: {[string]: any}?)
 	if not gui or not root then error("TutorialSpotlight is not initialized") end
+	local previousHole = if showing and currentHole then table.clone(currentHole) else nil
 	configure(opts)
 	markerTarget = if opts and type(opts.marker) == "function" then opts.marker else nil
 	coachRectProvider = if opts and type(opts.coachRect) == "function" then opts.coachRect else nil
@@ -560,11 +761,15 @@ local function showInternal(targetList: {any}, opts: {[string]: any}?)
 	failedPath = if opts and type(opts.targetPath) == "string" then opts.targetPath else "<unresolved>"
 	timeoutWarned = false
 	lastResolvedAt = os.clock()
-	pointerClock = 0
-	currentHole = nil
+	handTapClock = 0
+	handTapRunning = false
+	currentHole = previousHole
+	holeTransitionFrom = previousHole
+	holeTransitionStarted = os.clock()
+	holeTransitionActive = previousHole ~= nil and settings.Instant ~= true and Config.UI.Enabled == true and Config.UI.ReducedMotion ~= true
 	loggedVisualState = ""
 	for key in pairs(loggedTargetStates) do if string.sub(key, 1, #stepRunToken + 1) == stepRunToken .. ":" then loggedTargetStates[key] = nil end end
-	setFullScreenDim()
+	if not previousHole then setFullScreenDim() end
 	if not root:IsDescendantOf(gui) or root.Parent ~= gui then root.Parent = gui end
 	root.ZIndex = Config.Tutorial.ZIndex.Spotlight
 	root.Position = UDim2.fromScale(0, 0)
@@ -572,10 +777,11 @@ local function showInternal(targetList: {any}, opts: {[string]: any}?)
 	root.BackgroundTransparency = 1
 	root.Active = false
 	root.Visible = true
-	if ring then ring.ZIndex = Config.Tutorial.ZIndex.Spotlight + 1; ring.BackgroundTransparency = 1; ring.Visible = false end
+	if ring then ring.ZIndex = Config.Tutorial.ZIndex.Spotlight + 2; ring.BackgroundTransparency = 1; ring.Visible = previousHole ~= nil and settings.Ring == true end
 	if ringStroke then ringStroke.Color = settings.RingColor; ringStroke.Thickness = settings.RingThickness; ringStroke.Transparency = 0.08 end
-	if pointer then pointer.ZIndex = Config.Tutorial.ZIndex.Spotlight + 2; pointer.Text = settings.PointerText; pointer.TextColor3 = settings.RingColor; pointer.TextTransparency = 0; pointer.Visible = false end
-	if holeSink then holeSink.ZIndex = Config.Tutorial.ZIndex.Spotlight + 3; holeSink.Visible = false; holeSink.Active = false end
+	for _, blocker in ipairs(blockFrames) do blocker.ZIndex = Config.Tutorial.ZIndex.Spotlight + 1; blocker.Active = false; setInteractable(blocker, false) end
+	if hand then hand.ZIndex = Config.Tutorial.ZIndex.Spotlight + 3 end
+	if holeSink then holeSink.ZIndex = Config.Tutorial.ZIndex.Spotlight + 5; holeSink.Visible = false; holeSink.Active = false end
 	targets = {}
 	if type(targetList) == "table" then
 		for _, entry in ipairs(targetList) do
@@ -584,17 +790,22 @@ local function showInternal(targetList: {any}, opts: {[string]: any}?)
 			if validEntry then table.insert(targets, entry) end
 		end
 	end
-	currentDimTransparency = settings.Dim
+	if not previousHole then currentDimTransparency = 1 end
 	showing = true
-	for index, frame in ipairs(dimFrames) do
+	for _, frame in ipairs(dimFrames) do
 		frame.ZIndex = Config.Tutorial.ZIndex.Spotlight
 		frame.BackgroundColor3 = settings.DimColor
-		frame.BackgroundTransparency = settings.Dim
+		frame.BackgroundTransparency = currentDimTransparency
 		frame.Active = false
 		frame.Visible = true
 		setInteractable(frame, false)
 	end
-	arrangeDim(nil)
+	for _, blocker in ipairs(blockFrames) do
+		blocker.BackgroundTransparency = 1
+		blocker.Active = false
+		setInteractable(blocker, false)
+	end
+	if previousHole then arrangeDim(previousHole) else arrangeDim(nil) end
 	setBlocking(false, settings.Interactive ~= false)
 	local activeToken = token
 	if #targets > 0 then
@@ -623,16 +834,22 @@ local function showInternal(targetList: {any}, opts: {[string]: any}?)
 		end)
 	end
 	if ringStroke and settings.Ring and Config.UI.Enabled == true and Config.UI.ReducedMotion ~= true then
-		local pulse = TweenService:Create(ringStroke, TweenInfo.new(settings.RingPulse, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut, -1, true), { Transparency = 0.55 })
-		table.insert(activeTweens, pulse)
+		local pulse = trackTween(TweenService:Create(ringStroke, TweenInfo.new(settings.RingPulse, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut, -1, true), { Transparency = 0.55 }))
 		pulse:Play()
 	end
+	if handBobValue and handWanted() and Config.UI.Enabled == true and Config.UI.ReducedMotion ~= true then
+		handBobValue.Value = 0
+		local bobTime = math.max(0.05, tonumber(Config.Tutorial.Hand.BobTime) or 0.5)
+		local bob = trackTween(TweenService:Create(handBobValue, TweenInfo.new(bobTime, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut, -1, true), { Value = 1 }))
+		bob:Play()
+	end
 	if Config.Debug.Tutorial == true then
-		print(string.format("%s: [Tutorial] step=%s Show tokens=%d dim=visible ring=hidden pointer=hidden targets=%d", Config.Game.DisplayName, stepName, activeToken, #targets))
+		print(string.format("%s: [Tutorial] step=%s Show tokens=%d dim=visible ring=%s hand=%s targets=%d", Config.Game.DisplayName, stepName, activeToken, tostring(settings.Ring), tostring(handWanted()), #targets))
 	end
 end
 
 function TutorialSpotlight.Show(targetList: {any}, opts: {[string]: any}?)
+	cancelTweens()
 	token += 1
 	local activeStep = if opts and type(opts.stepId) == "string" then opts.stepId else "?"
 	stepName = activeStep
@@ -658,27 +875,38 @@ function TutorialSpotlight.Hide(instant: boolean?)
 	showing = false
 	disconnectRender()
 	for _, frame in ipairs(dimFrames) do frame.Active = false; setInteractable(frame, false) end
+	for _, frame in ipairs(blockFrames) do frame.Active = false; setInteractable(frame, false) end
 	if holeSink then holeSink.Active = false; setInteractable(holeSink, false) end
+	destroyConfetti()
 	cancelTweens()
 	if not root then currentHole = nil; return end
 	local immediate = instant == true or Config.UI.Enabled ~= true or Config.UI.ReducedMotion == true
 	local function finishHide()
 		if hideToken ~= token then return end
 		for _, frame in ipairs(dimFrames) do frame.Visible = false end
+		for _, frame in ipairs(blockFrames) do frame.Visible = false end
 		if ring then ring.Visible = false end
-		if pointer then pointer.Visible = false end
+		if hand then hand.Visible = false; setHandTransparency(1) end
+		handShowing = false
 		if holeSink then holeSink.Visible = false end
 		if root then root.Visible = false end
 		currentHole = nil
+		holeTransitionActive = false
+		holeTransitionFrom = nil
 	end
 	if immediate then
 		for _, frame in ipairs(dimFrames) do frame.BackgroundTransparency = 1; frame.Visible = false end
+		for _, frame in ipairs(blockFrames) do frame.Visible = false end
 		if ringStroke then ringStroke.Transparency = 1 end
-		if pointer then pointer.TextTransparency = 1; pointer.Visible = false end
+		if hand then setHandTransparency(1); hand.Visible = false end
+		handShowing = false
+		if handScale then handScale.Scale = 1 end
 		if ring then ring.Visible = false end
 		if holeSink then holeSink.Visible = false end
 		if root then root.Visible = false end
 		currentHole = nil
+		holeTransitionActive = false
+		holeTransitionFrom = nil
 		return
 	end
 	local pending = 0
@@ -693,7 +921,7 @@ function TutorialSpotlight.Hide(instant: boolean?)
 		pending += 1
 		local ok, tween = pcall(function() return TweenService:Create(object, TweenInfo.new(duration), goals) end)
 		if ok and tween then
-			table.insert(activeTweens, tween)
+			trackTween(tween)
 			tween.Completed:Once(oneDone)
 			tween:Play()
 		else
@@ -703,8 +931,98 @@ function TutorialSpotlight.Hide(instant: boolean?)
 	end
 	for _, frame in ipairs(dimFrames) do if frame.Visible then fade(frame, { BackgroundTransparency = 1 }) end end
 	if ring and ring.Visible and ringStroke then fade(ringStroke, { Transparency = 1 }) end
-	if pointer and pointer.Visible then fade(pointer, { TextTransparency = 1 }) end
+	if hand and hand.Visible then
+		if handLabel then fade(handLabel, { TextTransparency = 1 }) end
+		if handImage then fade(handImage, { ImageTransparency = 1 }) end
+	end
 	if pending == 0 then finishHide() else task.delay(duration + 0.1, finishHide) end
+end
+
+function TutorialSpotlight.SetHandEnabled(enabled: boolean)
+	handAllowed = enabled == true
+	if showing then updateHand(0) end
+end
+
+function TutorialSpotlight.Confetti(originGuiObject: GuiObject?, requestedCount: number?)
+	local config = Config.Tutorial.Confetti
+	if not root or not config or config.Enabled ~= true then return end
+	local count = math.max(0, math.floor(tonumber(requestedCount) or tonumber(config.Count) or 0))
+	local reducedMotion = Config.UI.ReducedMotion == true
+	if reducedMotion then count = math.floor(count / 4) end
+	if count <= 0 then return end
+	local viewport = root.AbsoluteSize
+	local origin = Vector2.new(viewport.X * 0.5, 0)
+	if originGuiObject and originGuiObject.Parent then
+		local rect = rectForTarget(originGuiObject)
+		if rect then origin = Vector2.new(rect.X + rect.W * 0.5, rect.Y + rect.H * 0.5) end
+	end
+	local speedRange = config.Speed or { 250, 520 }
+	local sizeRange = config.Size or { 6, 12 }
+	local minSpeed = tonumber(speedRange[1]) or 250
+	local maxSpeed = tonumber(speedRange[2]) or 520
+	local minSize = tonumber(sizeRange[1]) or 6
+	local maxSize = tonumber(sizeRange[2]) or 12
+	local colors = config.Colors or { Color3.fromRGB(255, 214, 64) }
+	if type(colors) ~= "table" or #colors == 0 then return end
+	local duration = math.max(0.1, tonumber(config.Duration) or 2.2)
+	local rng = Random.new()
+	for _ = 1, count do
+		local size = rng:NextNumber(math.min(minSize, maxSize), math.max(minSize, maxSize))
+		local particle = Instance.new("Frame")
+		particle.Name = "TutorialConfetti"
+		particle.BorderSizePixel = 0
+		particle.BackgroundColor3 = colors[rng:NextInteger(1, #colors)]
+		particle.BackgroundTransparency = 0
+		particle.Size = UDim2.fromOffset(size, size * rng:NextNumber(0.55, 1.25))
+		particle.AnchorPoint = Vector2.new(0.5, 0.5)
+		particle.Position = UDim2.fromOffset(origin.X, origin.Y)
+		particle.Rotation = rng:NextNumber(0, 360)
+		particle.Active = false
+		setInteractable(particle, false)
+		particle.ZIndex = Config.Tutorial.ZIndex.Spotlight + 4
+		particle.Parent = root
+		table.insert(confettiFrames, particle)
+		local angle = rng:NextNumber(0, math.pi * 2)
+		local speed = rng:NextNumber(math.min(minSpeed, maxSpeed), math.max(minSpeed, maxSpeed))
+		table.insert(confettiParticles, {
+			Frame = particle,
+			Position = origin,
+			Velocity = Vector2.new(math.cos(angle), math.sin(angle)) * speed,
+			Rotation = particle.Rotation,
+			Spin = if reducedMotion then 0 else rng:NextNumber(-500, 500),
+			Age = 0,
+			Duration = duration,
+		})
+	end
+	if confettiConnection then return end
+	local activeToken = confettiToken
+	confettiConnection = RunService.Heartbeat:Connect(function(dt)
+		if activeToken ~= confettiToken then return end
+		for index = #confettiParticles, 1, -1 do
+			local particle = confettiParticles[index]
+			particle.Age += math.max(0, dt)
+			if particle.Age >= particle.Duration or not particle.Frame.Parent then
+				if particle.Frame.Parent then particle.Frame:Destroy() end
+				table.remove(confettiParticles, index)
+				local frameIndex = table.find(confettiFrames, particle.Frame)
+				if frameIndex then table.remove(confettiFrames, frameIndex) end
+			else
+				particle.Velocity += Vector2.new(0, tonumber(config.Gravity) or 900) * dt
+				particle.Position += particle.Velocity * dt
+				particle.Rotation += particle.Spin * dt
+				particle.Frame.Position = UDim2.fromOffset(particle.Position.X, particle.Position.Y)
+				particle.Frame.Rotation = particle.Rotation
+				local fadeStart = particle.Duration * 0.72
+				if particle.Age > fadeStart then
+					particle.Frame.BackgroundTransparency = math.clamp((particle.Age - fadeStart) / math.max(0.01, particle.Duration - fadeStart), 0, 1)
+				end
+			end
+		end
+		if #confettiParticles == 0 and confettiConnection then
+			confettiConnection:Disconnect()
+			confettiConnection = nil
+		end
+	end)
 end
 
 function TutorialSpotlight.IsShowing(): boolean
@@ -724,16 +1042,27 @@ function TutorialSpotlight.Destroy()
 	token += 1
 	showing = false
 	disconnectRender()
+	destroyConfetti()
 	cancelTweens()
+	if handBobConnection then handBobConnection:Disconnect(); handBobConnection = nil end
+	if handBobValue then handBobValue:Destroy(); handBobValue = nil end
 	if root then root:Destroy() end
 	root = nil
 	gui = nil
 	table.clear(dimFrames)
+	table.clear(blockFrames)
 	ring = nil
 	ringStroke = nil
-	pointer = nil
+	hand = nil
+	handImage = nil
+	handLabel = nil
+	handScale = nil
+	handShowing = false
+	handTapRunning = false
 	holeSink = nil
 	currentHole = nil
+	holeTransitionFrom = nil
+	holeTransitionActive = false
 	targets = {}
 	settings = {}
 	table.clear(loggedTargetStates)

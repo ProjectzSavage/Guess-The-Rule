@@ -281,6 +281,45 @@ Config.Tutorial = {
 		Skipped = "Tutorial skipped",
 		RoundLabel = "TUTORIAL",
 	},
+	Hand = { -- Procedural pointing-hand cue settings.
+		Enabled = true, -- Enable the animated tutorial hand.
+		Mode = "Interactive", -- Show on interactive tutorial targets, or every target with All.
+		Emoji = "👆", -- Text fallback when ImageId is empty.
+		ImageId = "", -- Optional hand image asset ID; empty uses Emoji.
+		Size = 56, -- Hand width and height in pixels.
+		Gap = 10, -- Space between the target edge and the hand.
+		BobDistance = 10, -- Distance the hand bobs toward the target.
+		BobTime = 0.5, -- One-way hand bob duration in seconds.
+		TapEvery = 1.4, -- Seconds between hand tap pulses.
+		TapScale = 0.85, -- Scale reached by each tap pulse.
+		TapTime = 0.12, -- Duration of each half tap pulse.
+	},
+	Transition = { -- Tutorial step transition timings.
+		HoleTime = 0.25, -- Spotlight hole and ring transition duration.
+		CoachPopTime = 0.22, -- Coach box pop-in duration.
+		TextFadeTime = 0.15, -- Coach body text fade-in duration.
+	},
+	Progress = { -- Procedural tutorial progress indicator.
+		Enabled = true, -- Show step progress dots when they fit.
+		DotSize = 8, -- Base progress-dot diameter in pixels.
+		Gap = 6, -- Gap between progress dots in pixels.
+	},
+	Hint = { -- Wrong-click feedback hint.
+		Text = "Try the highlighted one!", -- Hint shown after a blocked wrong click.
+		Time = 1.6, -- Hint visible duration in seconds.
+	},
+	Confetti = { -- Procedural tutorial confetti burst settings.
+		Enabled = true, -- Enable rule and finish confetti.
+		Count = 60, -- Number of confetti rectangles on the Rule step.
+		FinishCount = 30, -- Smaller confetti burst count on Finish.
+		OnFinish = true, -- Emit the finish burst on the Finish step.
+		Duration = 2.2, -- Confetti lifetime in seconds.
+		Gravity = 900, -- Downward acceleration in pixels per second squared.
+		Speed = { 250, 520 }, -- Confetti launch speed range in pixels per second.
+		Size = { 6, 12 }, -- Confetti side-length range in pixels.
+		Colors = { Color3.fromRGB(255, 214, 64), Color3.fromRGB(255, 95, 95), Color3.fromRGB(95, 200, 255), Color3.fromRGB(120, 230, 140), Color3.fromRGB(200, 130, 255) }, -- Allowed confetti colors.
+	},
+	Grow = { Fx = true }, -- false = old plain grow without PillarFx.
 }
 
 Config.Podium = {
@@ -500,15 +539,15 @@ Config.PillarFx = {
 	Sounds = { -- Optional positional pillar effect sounds.
 		RollOffMaxDistance = 120, -- Maximum positional range for pillar effect sounds.
 		GrowLoop = {
-			Id = "", -- Paste your own IDs; empty = silent.
+			Id = "104093752884539", -- Paste your own IDs; empty = silent.
 			Volume = 0.5, -- Playback volume for the looping grow sound.
 		},
 		Land = {
-			Id = "", -- Paste your own IDs; empty = silent.
+			Id = "102973039996139", -- Paste your own IDs; empty = silent.
 			Volume = 0.8, -- Playback volume for the landing sound.
 		},
 		Crown = {
-			Id = "", -- Paste your own IDs; empty = silent.
+			Id = "134477429955198", -- Paste your own IDs; empty = silent.
 			Volume = 0.7, -- Playback volume for the crown creation sound.
 		},
 	},
@@ -537,29 +576,29 @@ Config.Sounds = {
 	Enabled = true,
 	MasterVolume = 1,
 	Debug = false,
-	Hover = { Id = "", Volume = 0.35, Speed = 1, SpeedJitter = 0.05, Cooldown = 0.06 },
-	Click = { Id = "", Volume = 0.5, Speed = 1, SpeedJitter = 0.03, Cooldown = 0.04 },
-	Open = { Id = "", Volume = 0.45, Speed = 1, SpeedJitter = 0.03, Cooldown = 0.08 },
-	Close = { Id = "", Volume = 0.4, Speed = 1, SpeedJitter = 0.03, Cooldown = 0.08 },
-	Select = { Id = "", Volume = 0.55, Speed = 1, SpeedJitter = 0.04, Cooldown = 0.08 },
-	Back = { Id = "", Volume = 0.45, Speed = 1, SpeedJitter = 0.03, Cooldown = 0.08 },
+	Hover = { Id = "127718099159955", Volume = 0.35, Speed = 1, SpeedJitter = 0.05, Cooldown = 0.06 },
+	Click = { Id = "87437544236708", Volume = 0.5, Speed = 1, SpeedJitter = 0.03, Cooldown = 0.04 },
+	Open = { Id = "113718914495453", Volume = 0.45, Speed = 1, SpeedJitter = 0.03, Cooldown = 0.08 },
+	Close = { Id = "89595070232351", Volume = 0.4, Speed = 1, SpeedJitter = 0.03, Cooldown = 0.08 },
+	Select = { Id = "82177061769052", Volume = 0.55, Speed = 1, SpeedJitter = 0.04, Cooldown = 0.08 },
+	Back = { Id = "89595070232351", Volume = 0.45, Speed = 1, SpeedJitter = 0.03, Cooldown = 0.08 },
 	Lock = { Id = "", Volume = 0.6, Speed = 1, SpeedJitter = 0.03, Cooldown = 0.08 },
 	Tick = { Id = "", Volume = 0.3, Speed = 1, SpeedJitter = 0.02, Cooldown = 0.05 },
-	Count5 = { Id = "", Volume = 1, Speed = 1, SpeedJitter = 0, Cooldown = 0 },
-	Count4 = { Id = "", Volume = 1, Speed = 1, SpeedJitter = 0, Cooldown = 0 },
-	Count3 = { Id = "", Volume = 1, Speed = 1, SpeedJitter = 0, Cooldown = 0 },
-	Count2 = { Id = "", Volume = 1, Speed = 1, SpeedJitter = 0, Cooldown = 0 },
-	Count1 = { Id = "", Volume = 1, Speed = 1, SpeedJitter = 0, Cooldown = 0 },
-	CountGo = { Id = "", Volume = 1, Speed = 1, SpeedJitter = 0, Cooldown = 0 },
-	Correct = { Id = "", Volume = 0.65, Speed = 1, SpeedJitter = 0.03, Cooldown = 0.08 },
-	Wrong = { Id = "", Volume = 0.55, Speed = 1, SpeedJitter = 0.03, Cooldown = 0.08 },
-	Legendary = { Id = "", Volume = 0.8, Speed = 1, SpeedJitter = 0.04, Cooldown = 0.08 },
-	Win = { Id = "", Volume = 0.8, Speed = 1, SpeedJitter = 0.03, Cooldown = 0.1 },
+	Count5 = { Id = "128418218662188", Volume = 1, Speed = 1, SpeedJitter = 0, Cooldown = 0 },
+	Count4 = { Id = "128418218662188", Volume = 1, Speed = 1, SpeedJitter = 0, Cooldown = 0 },
+	Count3 = { Id = "128418218662188", Volume = 1, Speed = 1, SpeedJitter = 0, Cooldown = 0 },
+	Count2 = { Id = "128418218662188", Volume = 1, Speed = 1, SpeedJitter = 0, Cooldown = 0 },
+	Count1 = { Id = "128418218662188", Volume = 1, Speed = 1, SpeedJitter = 0, Cooldown = 0 },
+	CountGo = { Id = "9125967307", Volume = 1, Speed = 1, SpeedJitter = 0, Cooldown = 0 },
+	Correct = { Id = "110139386841910", Volume = 0.65, Speed = 1, SpeedJitter = 0.03, Cooldown = 0.08 },
+	Wrong = { Id = "89447332669899", Volume = 0.55, Speed = 1, SpeedJitter = 0.03, Cooldown = 0.08 },
+	Legendary = { Id = "96102213526905", Volume = 0.8, Speed = 1, SpeedJitter = 0.04, Cooldown = 0.08 },
+	Win = { Id = "127039883737564", Volume = 0.8, Speed = 1, SpeedJitter = 0.03, Cooldown = 0.1 },
 	Reveal = { Id = "", Volume = 0.6, Speed = 1, SpeedJitter = 0.03, Cooldown = 0.08 },
-	Notify = { Id = "", Volume = 0.45, Speed = 1, SpeedJitter = 0.02, Cooldown = 0.08 },
-	Error = { Id = "", Volume = 0.5, Speed = 1, SpeedJitter = 0.02, Cooldown = 0.08 },
+	Notify = { Id = "110808619411276", Volume = 0.45, Speed = 1, SpeedJitter = 0.02, Cooldown = 0.08 },
+	Error = { Id = "79925475167295", Volume = 0.5, Speed = 1, SpeedJitter = 0.02, Cooldown = 0.08 },
 	TutorialStep = { Id = "", Volume = 0.5, Speed = 1, SpeedJitter = 0.03, Cooldown = 0.08 },
-	Whoosh = { Id = "", Volume = 0.55, Speed = 1, SpeedJitter = 0.05, Cooldown = 0.08 },
+	Whoosh = { Id = "106456870308007", Volume = 0.55, Speed = 1, SpeedJitter = 0.05, Cooldown = 0.08 },
 }
 
 Config.Music = {
@@ -569,7 +608,7 @@ Config.Music = {
 	LoadTimeout = 8,
 	Debug = false,
 	-- Tracks accept numeric IDs, digits-only strings, or full rbxassetid:// IDs.
-	Tracks = {},
+	Tracks = { 94766137797144, 87624905430387, 85949030537960, 80779384334660 },
 }
 
 Config.RemoteFolderName = "RemoteFolder"

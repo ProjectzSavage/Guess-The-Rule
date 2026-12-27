@@ -97,7 +97,7 @@ local TutorialData = {
 		Steps = {
 			{
 				id = "Welcome",
-				text = "Welcome to {game}! We will play a private practice round and uncover a hidden rule. It takes about a minute.",
+				text = "Welcome to {game}! We will play a private match and uncover a hidden rule. It takes about a minute.",
 				spot = { targets = {}, dim = true, block = false, interactive = true },
 				advance = "next",
 				buttonText = "LET'S GO",
@@ -146,6 +146,7 @@ local TutorialData = {
 				spot = { targets = { "@GuideOption" }, dim = true, block = true, interactive = true },
 				advance = "event",
 				event = "RuleSent",
+				confetti = true,
 			},
 			{
 				id = "Reveal",
@@ -167,7 +168,7 @@ local TutorialData = {
 			},
 			{
 				id = "Finish",
-				text = "Play with friends on a PvP pad, or practice solo on a Bot pad.",
+				text = "The real game has 7 rounds. Play with friends on a PvP pad or with bots on a Bot pad.",
 				advance = "next",
 				buttonText = "FINISH",
 			},
