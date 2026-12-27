@@ -282,13 +282,9 @@ TutorialController._createCoachVisuals = function()
 		label.BackgroundColor3 = Color3.fromRGB(32, 38, 52)
 		label.BackgroundTransparency = 0.1
 		label.BorderSizePixel = 0
-		label.Size = UDim2.fromOffset(270, 30)
+		label.Size = UDim2.fromOffset(270, 38)
 		label.AnchorPoint = Vector2.new(0.5, 0.5)
-		label.Font = Enum.Font.GothamBold
-		label.TextSize = 16
-		label.TextColor3 = Color3.fromRGB(255, 230, 150)
-		label.TextStrokeTransparency = 0.6
-		label.Text = Config.Tutorial.Hint.Text
+		label.TextWrapped = true
 		label.TextTransparency = 1
 		label.Active = false
 		setInteractable(label, false)
@@ -297,40 +293,148 @@ TutorialController._createCoachVisuals = function()
 		label.Parent = gui
 		hintLabel = label
 	end
+	if hintLabel then
+		local hintConfig = Config.Tutorial.Hint
+		hintLabel.Font = hintConfig.Font or Enum.Font.GothamBlack
+		hintLabel.TextSize = tonumber(hintConfig.TextSize) or 22
+		hintLabel.TextColor3 = hintConfig.TextColor or Color3.fromRGB(255, 255, 255)
+		hintLabel.Text = hintConfig.Text
+		hintLabel.Active = false
+		setInteractable(hintLabel, false)
+		local hintStroke = hintLabel:FindFirstChild("TutorialHintStroke")
+		if not hintStroke or not hintStroke:IsA("UIStroke") then
+			hintStroke = Instance.new("UIStroke")
+			hintStroke.Name = "TutorialHintStroke"
+			hintStroke.Parent = hintLabel
+		end
+		local strokeConfig = hintConfig.Stroke or {}
+		local stroke = hintStroke :: UIStroke
+		stroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Contextual
+		stroke.Enabled = strokeConfig.Enabled == true
+		stroke.Color = strokeConfig.Color or Color3.new(0, 0, 0)
+		stroke.Thickness = tonumber(strokeConfig.Thickness) or 2.5
+		stroke.Transparency = tonumber(strokeConfig.Transparency) or 0
+	end
+	if coachFrame and TutorialController._coachLayoutConnectionsBound ~= true then
+		TutorialController._coachLayoutConnectionsBound = true
+		table.insert(connections, coachFrame:GetPropertyChangedSignal("AbsolutePosition"):Connect(function()
+			task.defer(function()
+				if not coachFrame or not gui then return end
+				safeFx("progress dots placement", TutorialController._updateProgressDots)
+				task.defer(function() safeFx("wrong-click hint placement", TutorialController._placeHint) end)
+			end)
+		end))
+		table.insert(connections, coachFrame:GetPropertyChangedSignal("AbsoluteSize"):Connect(function()
+			task.defer(function()
+				if not coachFrame or not gui then return end
+				safeFx("progress dots placement", TutorialController._updateProgressDots)
+				task.defer(function() safeFx("wrong-click hint placement", TutorialController._placeHint) end)
+			end)
+		end))
+	end
 end
 
 TutorialController._updateProgressDots = function()
-	if not progressFrame or not coachFrame or not coachBodyLabel or not Config.Tutorial.Progress.Enabled then
+	if not progressFrame or not coachFrame or not gui then
 		if progressFrame then progressFrame.Visible = false end
 		return
 	end
-	local count = math.max(0, progressStepCount)
-	if count <= 0 then progressFrame.Visible = false; return end
-	local dotSize = math.max(2, tonumber(Config.Tutorial.Progress.DotSize) or 8)
-	local gap = math.max(0, tonumber(Config.Tutorial.Progress.Gap) or 6)
-	local coachWidth = coachFrame.AbsoluteSize.X
-	local totalWidth = count * dotSize + math.max(0, count - 1) * gap + 2
-	if totalWidth > coachWidth - 20 then progressFrame.Visible = false; return end
-	local bodyBottom = coachBodyLabel.AbsolutePosition.Y + coachBodyLabel.AbsoluteSize.Y
-	local buttonTop = math.huge
-	for _, button in ipairs({ nextButton, skipButton }) do
-		if button and button.Visible then buttonTop = math.min(buttonTop, button.AbsolutePosition.Y) end
+	local progressConfig = Config.Tutorial.Progress or {}
+	local function reserveInsidePadding(amount: number?)
+		if not coachBodyLabel then return false end
+		local padding = coachBodyLabel:FindFirstChild("TutorialProgressPadding")
+		if not padding or not padding:IsA("UIPadding") then
+			padding = coachBodyLabel:FindFirstChildWhichIsA("UIPadding")
+		end
+		if not padding and amount == nil then return true end
+		if not padding then
+			padding = Instance.new("UIPadding")
+			padding.Name = "TutorialProgressPadding"
+			padding.Parent = coachBodyLabel
+		end
+		local value = padding :: UIPadding
+		if value:GetAttribute("TutorialProgressBaseBottomScale") == nil then
+			value:SetAttribute("TutorialProgressBaseBottomScale", value.PaddingBottom.Scale)
+			value:SetAttribute("TutorialProgressBaseBottomOffset", value.PaddingBottom.Offset)
+		end
+		local baseScale = tonumber(value:GetAttribute("TutorialProgressBaseBottomScale")) or 0
+		local baseOffset = tonumber(value:GetAttribute("TutorialProgressBaseBottomOffset")) or 0
+		value.PaddingBottom = UDim.new(baseScale, baseOffset + (amount or 0))
+		return amount ~= nil
 	end
-	if buttonTop == math.huge then buttonTop = coachFrame.AbsolutePosition.Y + coachFrame.AbsoluteSize.Y - 12 end
-	local available = buttonTop - bodyBottom
-	if available < dotSize + 4 then progressFrame.Visible = false; return end
-	local coachPosition = coachFrame.AbsolutePosition
-	local rowY = bodyBottom + available * 0.5
+	if progressConfig.Enabled ~= true then reserveInsidePadding(nil); progressFrame.Visible = false; return end
+	local count = math.max(0, progressStepCount)
+	if count <= 0 then reserveInsidePadding(nil); progressFrame.Visible = false; return end
+	local dotSize = math.max(2, tonumber(progressConfig.DotSize) or 8)
+	local gap = math.max(0, tonumber(progressConfig.Gap) or 6)
+	local currentScale = math.max(1, tonumber(progressConfig.CurrentScale) or 1.35)
+	local slotWidth = dotSize * currentScale
+	local totalWidth = count * slotWidth + math.max(0, count - 1) * gap
+	local rowHeight = slotWidth
+	local camera = Services.Workspace.CurrentCamera
+	local viewport = if camera then camera.ViewportSize else gui.AbsoluteSize
 	local inset = TutorialController._screenInset()
-	progressFrame.Size = UDim2.fromOffset(totalWidth, dotSize + 2)
-	progressFrame.Position = UDim2.fromOffset(coachPosition.X + coachWidth * 0.5 - inset.X, rowY - inset.Y)
+	local bottomInset = Vector2.zero
+	if not gui.IgnoreGuiInset then
+		local _, rightBottom = Services.GuiService:GetGuiInset()
+		bottomInset = rightBottom
+	end
+	local viewWidth = math.max(0, viewport.X - inset.X - bottomInset.X)
+	local viewHeight = math.max(0, viewport.Y - inset.Y - bottomInset.Y)
+	if totalWidth > viewWidth - 12 or rowHeight > viewHeight - 12 then reserveInsidePadding(nil); progressFrame.Visible = false; return end
+	local coachPosition = coachFrame.AbsolutePosition
+	local coachX = coachPosition.X - inset.X
+	local coachY = coachPosition.Y - inset.Y
+	local coachWidth = coachFrame.AbsoluteSize.X
+	local coachHeight = coachFrame.AbsoluteSize.Y
+	local offsetX = tonumber(progressConfig.OffsetX) or 0
+	local offsetY = math.max(0, tonumber(progressConfig.OffsetY) or 8)
+	local align = tostring(progressConfig.Align or "Center")
+	local rowLeft = if align == "Left" then coachX else if align == "Right" then coachX + coachWidth - totalWidth else coachX + coachWidth * 0.5 - totalWidth * 0.5
+	rowLeft += offsetX
+	rowLeft = math.clamp(rowLeft, 6, math.max(6, viewWidth - totalWidth - 6))
+	local anchor = tostring(progressConfig.Anchor or "Below")
+	local belowTop = coachY + coachHeight + offsetY
+	local aboveTop = coachY - offsetY - rowHeight
+	local belowFits = belowTop >= 6 and belowTop + rowHeight <= viewHeight - 6
+	local aboveFits = aboveTop >= 6 and aboveTop + rowHeight <= viewHeight - 6
+	local rowTop: number? = nil
+	if anchor == "Inside" and reserveInsidePadding(rowHeight + offsetY) and coachBodyLabel then
+		local bodyTop = coachBodyLabel.AbsolutePosition.Y - inset.Y
+		local bodyBottom = bodyTop + coachBodyLabel.AbsoluteSize.Y
+		local buttonTop = coachY + coachHeight - 8
+		for _, button in ipairs({ nextButton, skipButton }) do
+			if button and button.Visible then buttonTop = math.min(buttonTop, button.AbsolutePosition.Y - inset.Y) end
+		end
+		local insideTop = bodyBottom - rowHeight - offsetY
+		if insideTop >= bodyTop and insideTop + rowHeight <= buttonTop - 4 and insideTop + rowHeight <= coachY + coachHeight - 4 then
+			rowTop = insideTop
+		else
+			reserveInsidePadding(nil)
+		end
+	else
+		reserveInsidePadding(nil)
+	end
+	if rowTop == nil then
+		if anchor == "Above" and aboveFits then
+			rowTop = aboveTop
+		elseif belowFits then
+			rowTop = belowTop
+		elseif aboveFits then
+			rowTop = aboveTop
+		end
+	end
+	if rowTop == nil then reserveInsidePadding(nil); progressFrame.Visible = false; return end
+	progressFrame.AnchorPoint = Vector2.zero
+	progressFrame.Size = UDim2.fromOffset(totalWidth, rowHeight)
+	progressFrame.Position = UDim2.fromOffset(rowLeft, rowTop)
 	progressFrame.ZIndex = Config.Tutorial.ZIndex.Coach + 2
 	local dotCount = #progressDots
 	while dotCount < count do
 		local dot = Instance.new("Frame")
 		dot.Name = "ProgressDot"
-		dot.BackgroundColor3 = Color3.fromRGB(105, 105, 115)
-		dot.BackgroundTransparency = 0.2
+		dot.BackgroundColor3 = Color3.fromRGB(120, 120, 130)
+		dot.Size = UDim2.fromOffset(dotSize, dotSize)
 		dot.BorderSizePixel = 0
 		dot.AnchorPoint = Vector2.new(0.5, 0.5)
 		dot.Active = false
@@ -340,40 +444,81 @@ TutorialController._updateProgressDots = function()
 		local corner = Instance.new("UICorner")
 		corner.CornerRadius = UDim.new(1, 0)
 		corner.Parent = dot
+		local stroke = Instance.new("UIStroke")
+		stroke.Name = "ProgressDotStroke"
+		stroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+		stroke.Parent = dot
 		table.insert(progressDots, dot)
 		dotCount += 1
 	end
+	local dotTweens = TutorialController._progressDotTweens
+	if type(dotTweens) ~= "table" then
+		dotTweens = {}
+		TutorialController._progressDotTweens = dotTweens
+	end
 	while #progressDots > count do
 		local dot = table.remove(progressDots)
+		local oldTween = dotTweens[dot]
+		if oldTween then safeFx("progress dots transition cancel", oldTween.Cancel, oldTween); dotTweens[dot] = nil end
 		dot:Destroy()
 	end
-	local xCursor = 1
+	local colors = progressConfig.Colors or {}
+	local doneColor = colors.Done or Color3.fromRGB(255, 214, 64)
+	local currentColor = colors.Current or Color3.fromRGB(255, 255, 255)
+	local upcomingColor = colors.Upcoming or Color3.fromRGB(120, 120, 130)
+	local strokeConfig = progressConfig.Stroke or {}
+	local xCursor = 0
 	for index, dot in ipairs(progressDots) do
-		local size = if index == progressStepIndex then dotSize + 2 else dotSize
-		dot.Size = UDim2.fromOffset(size, size)
-		dot.Position = UDim2.fromOffset(xCursor + size * 0.5, (dotSize + 2) * 0.5)
+		local isCurrent = index == progressStepIndex
+		local centerX = xCursor + slotWidth * 0.5
+		local size = if isCurrent then dotSize * currentScale else dotSize
+		local state = if index < progressStepIndex then "Done" else if isCurrent then "Current" else "Upcoming"
+		local color = if state == "Done" then doneColor else if state == "Current" then currentColor else upcomingColor
+		dot.Position = UDim2.fromOffset(centerX, rowHeight * 0.5)
 		dot.ZIndex = progressFrame.ZIndex + 1
-		local color: Color3
-		local transparency: number
-		if index < progressStepIndex then
-			color = Color3.fromRGB(255, 190, 55)
-			transparency = 0.12
-		elseif index == progressStepIndex then
-			color = Color3.fromRGB(255, 230, 110)
-			transparency = 0
-		else
-			color = Color3.fromRGB(105, 105, 115)
-			transparency = 0.45
+		dot.Active = false
+		setInteractable(dot, false)
+		local stroke = dot:FindFirstChild("ProgressDotStroke")
+		if stroke and stroke:IsA("UIStroke") then
+			stroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+			stroke.Enabled = strokeConfig.Enabled == true
+			stroke.Color = strokeConfig.Color or Color3.new(0, 0, 0)
+			stroke.Thickness = math.max(0, tonumber(strokeConfig.Thickness) or 1.5)
+			stroke.Transparency = math.clamp(tonumber(strokeConfig.Transparency) or 0, 0, 1)
 		end
-		if Config.UI.Enabled == true and Config.UI.ReducedMotion ~= true and (dot.BackgroundColor3 ~= color or math.abs(dot.BackgroundTransparency - transparency) > 0.001) then
-			local dotTween = createOptionalTween("progress dots transition", dot, TweenInfo.new(0.18, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), { BackgroundColor3 = color, BackgroundTransparency = transparency })
-			local played = if dotTween then safeFx("progress dots transition", dotTween.Play, dotTween) else false
-			if not played then dot.BackgroundColor3 = color; dot.BackgroundTransparency = transparency end
-		else
-			dot.BackgroundColor3 = color
-			dot.BackgroundTransparency = transparency
+		if dot:GetAttribute("TutorialProgressState") ~= state then
+			local oldTween = dotTweens[dot]
+			if oldTween then safeFx("progress dots transition cancel", oldTween.Cancel, oldTween); dotTweens[dot] = nil end
+			if Config.UI.Enabled == true and Config.UI.ReducedMotion ~= true then
+				local dotTween = createOptionalTween("progress dots transition", dot, TweenInfo.new(0.18, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
+					BackgroundColor3 = color,
+					BackgroundTransparency = 0,
+					Size = UDim2.fromOffset(size, size),
+				})
+				if dotTween then
+					dotTweens[dot] = dotTween
+					safeFx("progress dots transition", function()
+						dotTween.Completed:Once(function()
+							if dotTweens[dot] == dotTween then dotTweens[dot] = nil end
+						end)
+					end)
+					local played = safeFx("progress dots transition", dotTween.Play, dotTween)
+					if not played then dot.BackgroundColor3 = color; dot.BackgroundTransparency = 0; dot.Size = UDim2.fromOffset(size, size); dotTweens[dot] = nil end
+				else
+					dot.BackgroundColor3 = color
+					dot.BackgroundTransparency = 0
+					dot.Size = UDim2.fromOffset(size, size)
+				end
+			else
+				dot.BackgroundColor3 = color
+				dot.BackgroundTransparency = 0
+				dot.Size = UDim2.fromOffset(size, size)
+			end
+			dot:SetAttribute("TutorialProgressState", state)
+		elseif not dotTweens[dot] then
+			dot.Size = UDim2.fromOffset(size, size)
 		end
-		xCursor += dotSize + gap
+		xCursor += slotWidth + gap
 	end
 	progressFrame.Visible = true
 end
@@ -381,6 +526,66 @@ end
 TutorialController._hideHint = function()
 	hintToken += 1
 	if hintLabel then hintLabel.Visible = false; hintLabel.TextTransparency = 1 end
+end
+
+TutorialController._placeHint = function()
+	if not hintLabel or not hintLabel.Visible or not coachFrame or not gui then return end
+	local camera = Services.Workspace.CurrentCamera
+	local viewport = if camera then camera.ViewportSize else gui.AbsoluteSize
+	local inset = TutorialController._screenInset()
+	local bottomInset = Vector2.zero
+	if not gui.IgnoreGuiInset then
+		local _, rightBottom = Services.GuiService:GetGuiInset()
+		bottomInset = rightBottom
+	end
+	local safeWidth = math.max(0, viewport.X - inset.X - bottomInset.X)
+	local safeHeight = math.max(0, viewport.Y - inset.Y - bottomInset.Y)
+	local hintWidth = math.min(270, safeWidth - 16)
+	local hintHeight = 38
+	if hintWidth < 120 or hintHeight > safeHeight - 8 then hintLabel.Visible = false; return end
+	hintLabel.Size = UDim2.fromOffset(hintWidth, hintHeight)
+	hintLabel.Active = false
+	setInteractable(hintLabel, false)
+	local coachPosition = coachFrame.AbsolutePosition
+	local coachX = coachPosition.X - inset.X
+	local coachY = coachPosition.Y - inset.Y
+	local coachWidth = coachFrame.AbsoluteSize.X
+	local coachHeight = coachFrame.AbsoluteSize.Y
+	local hintX = math.clamp(coachX + coachWidth * 0.5, hintWidth * 0.5 + 4, safeWidth - hintWidth * 0.5 - 4)
+	local gap = math.max(6, tonumber(Config.Tutorial.Progress.OffsetY) or 8)
+	local aboveY = coachY - gap - hintHeight * 0.5
+	local belowY = coachY + coachHeight + gap + hintHeight * 0.5
+	local aboveFits = aboveY - hintHeight * 0.5 >= 4
+		and aboveY + hintHeight * 0.5 <= safeHeight - 4
+	local belowFits = belowY - hintHeight * 0.5 >= 4
+		and belowY + hintHeight * 0.5 <= safeHeight - 4
+	local dotsAbove = progressFrame and progressFrame.Visible and progressFrame.AbsolutePosition.Y < coachFrame.AbsolutePosition.Y
+	local dotsBelow = progressFrame and progressFrame.Visible and not dotsAbove
+	local function clearOfDots(centerY: number): boolean
+		if not progressFrame or not progressFrame.Visible then return true end
+		local dotPosition = progressFrame.AbsolutePosition
+		local dotX = dotPosition.X - inset.X
+		local dotY = dotPosition.Y - inset.Y
+		local dotWidth = progressFrame.AbsoluteSize.X
+		local dotHeight = progressFrame.AbsoluteSize.Y
+		return hintX + hintWidth * 0.5 <= dotX or hintX - hintWidth * 0.5 >= dotX + dotWidth
+			or centerY + hintHeight * 0.5 <= dotY or centerY - hintHeight * 0.5 >= dotY + dotHeight
+	end
+	local useAbove = aboveFits and clearOfDots(aboveY)
+	local useBelow = belowFits and clearOfDots(belowY)
+	local aboveSpace = coachY
+	local belowSpace = safeHeight - (coachY + coachHeight)
+	local useAboveFirst = if dotsAbove then false else if dotsBelow then true else aboveSpace >= belowSpace
+	local chosenY: number? = nil
+	if useAboveFirst then
+		if useAbove then chosenY = aboveY elseif useBelow then chosenY = belowY end
+	else
+		if useBelow then chosenY = belowY elseif useAbove then chosenY = aboveY end
+	end
+	if chosenY == nil then hintLabel.Visible = false; return end
+	hintLabel.AnchorPoint = Vector2.new(0.5, 0.5)
+	hintLabel.Position = UDim2.fromOffset(hintX, chosenY)
+	hintLabel.ZIndex = Config.Tutorial.ZIndex.Coach + 4
 end
 
 TutorialController._showWrongClickHint = function()
@@ -393,15 +598,10 @@ TutorialController._showWrongClickHint = function()
 	hintToken += 1
 	local activeHintToken = hintToken
 	hintLabel.Text = Config.Tutorial.Hint.Text
-	local size = hintLabel.AbsoluteSize
-	local viewport = Services.Workspace.CurrentCamera and Services.Workspace.CurrentCamera.ViewportSize or Vector2.new(800, 600)
-	local coachPosition = coachFrame.AbsolutePosition
-	local y = if coachPosition.Y >= size.Y + 16 then coachPosition.Y - size.Y * 0.5 - 4 else coachPosition.Y + coachFrame.AbsoluteSize.Y + size.Y * 0.5 + 4
-	local inset = TutorialController._screenInset()
-	hintLabel.Position = UDim2.fromOffset(math.clamp(coachPosition.X + coachFrame.AbsoluteSize.X * 0.5, size.X * 0.5, viewport.X - size.X * 0.5) - inset.X, math.clamp(y, size.Y * 0.5, viewport.Y - size.Y * 0.5) - inset.Y)
-	hintLabel.ZIndex = Config.Tutorial.ZIndex.Coach + 4
 	hintLabel.TextTransparency = 1
 	hintLabel.Visible = true
+	safeFx("wrong-click hint placement", TutorialController._placeHint)
+	if not hintLabel.Visible then return end
 	local fadeIn = createOptionalTween("wrong-click hint transition", hintLabel, TweenInfo.new(0.12, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), { TextTransparency = 0 })
 	if fadeIn then
 		local played = safeFx("wrong-click hint transition", fadeIn.Play, fadeIn)
@@ -454,6 +654,7 @@ local function cancelTweenList()
 	local pending = table.clone(activeTweens)
 	table.clear(activeTweens)
 	for _, tween in ipairs(pending) do safeFx("transition tween cancel", tween.Cancel, tween) end
+	if type(TutorialController._progressDotTweens) == "table" then table.clear(TutorialController._progressDotTweens) end
 	if progressTween then safeFx("prompt progress transition cancel", progressTween.Cancel, progressTween); progressTween = nil end
 	if coachMoveTween then
 		safeFx("coach placement transition cancel", coachMoveTween.Cancel, coachMoveTween)
@@ -1443,12 +1644,6 @@ local function runStepSideEffects(step: {[string]: any}, previousStep: {[string]
 	else
 		RoundUI.SetTutorialOptionFilter(nil)
 	end
-	if previousStep and previousStep.confetti == true and not ruleConfettiPlayed then
-		ruleConfettiPlayed = true
-		local origin = if tutorialData then RoundUI.GetRuleOption(tutorialData.GuideOptionId) else nil
-		local count = math.max(0, tonumber(Config.Tutorial.Confetti.Count) or 0)
-		safeFx("TutorialSpotlight.Confetti", TutorialSpotlight.Confetti, origin, count)
-	end
 	if step.id == "Finish" and Config.Tutorial.Confetti.OnFinish == true and not finishConfettiPlayed then
 		finishConfettiPlayed = true
 		local count = math.max(0, tonumber(Config.Tutorial.Confetti.FinishCount) or 0)
@@ -1563,10 +1758,8 @@ goToStep = function(index: number, expectedToken: number?, requestedExitReason: 
 			}
 			spotOptions.stepId = step.id
 			spotOptions.stepToken = currentStepToken
-				spotOptions.advance = step.advance
-				spotOptions.handOverride = step.hand
-				local handText = string.lower(tostring(step.text or ""))
-				spotOptions.handPrompt = string.find(handText, "tap it", 1, true) ~= nil or string.find(handText, "press", 1, true) ~= nil or string.find(handText, "click", 1, true) ~= nil
+		spotOptions.advance = step.advance
+		spotOptions.handOverride = step.hand
 				spotOptions.onClipped = function(target: GuiObject) scrollIntoView(target) end
 			spotOptions.targetPath = if step.id == "Pick" then "GuessTheRuleGui.MatchHUD.RoundScreen.GridPanel.Container" else table.concat((function()
 				local paths = {}
@@ -2418,6 +2611,16 @@ onTutorialSend = function(name: string, payload: any)
 		end
 		updateScores(results)
 		tutorialResult = results[1]
+		if tutorialResult.ruleCorrect == true and currentStepId == "Rule" then
+			playTutorialCorrectOnce()
+			if Config.Tutorial.Confetti.Enabled == true and not ruleConfettiPlayed then
+				ruleConfettiPlayed = true
+				local originOk, origin = safeFx("RoundUI.GetRuleOption", RoundUI.GetRuleOption, optionId)
+				if not originOk then origin = nil end
+				local count = math.max(0, tonumber(Config.Tutorial.Confetti.Count) or 0)
+				safeFx("TutorialSpotlight.Confetti", TutorialSpotlight.Confetti, origin, count)
+			end
+		end
 		uiController.Emit("RoundReveal", {
 			round = 1,
 			ruleText = tutorialData.RuleText,
@@ -2618,6 +2821,8 @@ function TutorialController.Destroy()
 	safeFx("TutorialSpotlight.Destroy", TutorialSpotlight.Destroy)
 	if progressFrame then progressFrame:Destroy(); progressFrame = nil end
 	table.clear(progressDots)
+	if type(TutorialController._progressDotTweens) == "table" then table.clear(TutorialController._progressDotTweens) end
+	TutorialController._coachLayoutConnectionsBound = false
 	if hintLabel then hintLabel:Destroy(); hintLabel = nil end
 	progressStepIndex = 0
 	progressStepCount = 0

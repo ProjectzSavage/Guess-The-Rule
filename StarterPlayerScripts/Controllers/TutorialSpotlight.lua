@@ -130,7 +130,7 @@ local function handWanted(): boolean
 	if settings.HandOverride ~= nil then return settings.HandOverride == true end
 	if #targets == 0 then return false end
 	if tostring(Config.Tutorial.Hand.Mode or "Interactive") == "All" then return true end
-	if settings.Advance == "event" or settings.HandPrompt == true then return true end
+	if settings.Advance == "event" then return true end
 	for _, entry in ipairs(targets) do
 		local name = if type(entry) == "table" then entry.token else nil
 		if name == "ReturnButton" then return true end
@@ -504,7 +504,6 @@ local function configure(opts: {[string]: any}?)
 		Interactive = if interactiveValue == nil then defaults.Interactive else interactiveValue == true,
 		Advance = source.advance or source.Advance,
 		HandOverride = source.handOverride,
-		HandPrompt = source.handPrompt == true,
 		Instant = source.Instant == nil and defaults.Instant == true or source.Instant == true,
 	}
 end
@@ -763,6 +762,7 @@ local function showInternal(targetList: {any}, opts: {[string]: any}?)
 	lastResolvedAt = os.clock()
 	handTapClock = 0
 	handTapRunning = false
+	if handScale then handScale.Scale = 1 end
 	currentHole = previousHole
 	holeTransitionFrom = previousHole
 	holeTransitionStarted = os.clock()
@@ -780,7 +780,7 @@ local function showInternal(targetList: {any}, opts: {[string]: any}?)
 	if ring then ring.ZIndex = Config.Tutorial.ZIndex.Spotlight + 2; ring.BackgroundTransparency = 1; ring.Visible = previousHole ~= nil and settings.Ring == true end
 	if ringStroke then ringStroke.Color = settings.RingColor; ringStroke.Thickness = settings.RingThickness; ringStroke.Transparency = 0.08 end
 	for _, blocker in ipairs(blockFrames) do blocker.ZIndex = Config.Tutorial.ZIndex.Spotlight + 1; blocker.Active = false; setInteractable(blocker, false) end
-	if hand then hand.ZIndex = Config.Tutorial.ZIndex.Spotlight + 3 end
+	if hand then hand.ZIndex = Config.Tutorial.ZIndex.Spotlight + 3; hand.Active = false; setInteractable(hand, false) end
 	if holeSink then holeSink.ZIndex = Config.Tutorial.ZIndex.Spotlight + 5; holeSink.Visible = false; holeSink.Active = false end
 	targets = {}
 	if type(targetList) == "table" then
@@ -850,6 +850,10 @@ end
 
 function TutorialSpotlight.Show(targetList: {any}, opts: {[string]: any}?)
 	cancelTweens()
+	if hand then
+		setHandTransparency(if handShowing then 0 else 1)
+		hand.Visible = handShowing
+	end
 	token += 1
 	local activeStep = if opts and type(opts.stepId) == "string" then opts.stepId else "?"
 	stepName = activeStep

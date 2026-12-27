@@ -300,13 +300,28 @@ Config.Tutorial = {
 		TextFadeTime = 0.15, -- Coach body text fade-in duration.
 	},
 	Progress = { -- Procedural tutorial progress indicator.
-		Enabled = true, -- Show step progress dots when they fit.
-		DotSize = 8, -- Base progress-dot diameter in pixels.
-		Gap = 6, -- Gap between progress dots in pixels.
+		Enabled = true,
+		DotSize = 8,
+		Gap = 6,
+		Anchor = "Below", -- "Below", "Above", or "Inside" relative to the coach box.
+		Align = "Center", -- "Left", "Center", or "Right" along the coach box.
+		OffsetX = 0,
+		OffsetY = 8,
+		CurrentScale = 1.35,
+		Colors = {
+			Done = Color3.fromRGB(255, 214, 64),
+			Current = Color3.fromRGB(255, 255, 255),
+			Upcoming = Color3.fromRGB(120, 120, 130),
+		},
+		Stroke = { Enabled = true, Color = Color3.fromRGB(0, 0, 0), Thickness = 1.5, Transparency = 0 },
 	},
 	Hint = { -- Wrong-click feedback hint.
-		Text = "Try the highlighted one!", -- Hint shown after a blocked wrong click.
-		Time = 1.6, -- Hint visible duration in seconds.
+		Text = "Try the highlighted one!",
+		Time = 1.6,
+		TextColor = Color3.fromRGB(255, 255, 255),
+		TextSize = 22,
+		Font = Enum.Font.GothamBlack,
+		Stroke = { Enabled = true, Color = Color3.fromRGB(0, 0, 0), Thickness = 2.5, Transparency = 0 },
 	},
 	Confetti = { -- Procedural tutorial confetti burst settings.
 		Enabled = true, -- Enable rule and finish confetti.
