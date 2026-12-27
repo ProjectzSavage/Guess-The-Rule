@@ -435,6 +435,8 @@ Config.Pillars = {
 	GrowDirection = "Out", -- Easing direction used by scored pillar growth.
 	GrowMinFraction = 0.6, -- Minimum fraction of GrowTime for a positive gain.
 	HighlightDuration = 2,
+	HideUnused = true, -- hide pillars that no participant stands on
+	HideFadeTime = 0, -- seconds to fade unused pillars out (0 = instant)
 	WinnerColor = Color3.fromRGB(255, 215, 0),
 	LeftNameTagColor = Color3.fromRGB(145, 145, 145),
 }

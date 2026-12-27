@@ -33,6 +33,12 @@ type PillarRecord = {
 	OriginalScoreTextColor: Color3?,
 }
 
+type PillarVisibilitySnapshot = {
+	OriginalValues: {[Instance]: {[string]: any}},
+	Tweens: {Tween},
+	HiddenPillars: {BasePart},
+}
+
 type ParticipantState = {
 	State: any,
 	Participant: any,
@@ -55,6 +61,7 @@ type ArenaState = {
 	Connections: {RBXScriptConnection},
 	AnchoredRoots: {[BasePart]: boolean},
 	HighlightEmitters: {[ParticleEmitter]: boolean},
+	Visibility: PillarVisibilitySnapshot,
 	HighlightTask: thread?,
 	HighlightToken: number,
 	Cleaned: boolean,
@@ -64,6 +71,7 @@ type ArenaState = {
 }
 
 local stateByModel: {[Model]: ArenaState} = {}
+local visibilityByModel: {[Model]: PillarVisibilitySnapshot} = {}
 local updateLeaderCrowns: (ArenaState) -> ()
 local startBounce: (ParticipantState, number) -> ()
 local stateByParticipant: {[any]: ParticipantState} = {}
@@ -76,6 +84,115 @@ local function debugPillarFx(message: string)
 	if Config.Debug and Config.Debug.PillarFx == true then
 		print("[PillarFx] " .. message)
 	end
+end
+
+local function saveOriginalValue(snapshot: PillarVisibilitySnapshot, instance: Instance, propertyName: string)
+	local values = snapshot.OriginalValues[instance]
+	if not values then
+		values = {}
+		snapshot.OriginalValues[instance] = values
+	end
+	if values[propertyName] ~= nil then return end
+	local ok, value = pcall(function() return (instance :: any)[propertyName] end)
+	if ok then values[propertyName] = value end
+end
+
+local function removeVisibilityTween(snapshot: PillarVisibilitySnapshot, tween: Tween)
+	local index = table.find(snapshot.Tweens, tween)
+	if index then table.remove(snapshot.Tweens, index) end
+end
+
+local function tweenPillarTransparency(snapshot: PillarVisibilitySnapshot, pillar: BasePart, target: number, duration: number, startAtOne: boolean)
+	saveOriginalValue(snapshot, pillar, "Transparency")
+	if duration <= 0 then
+		pillar.Transparency = target
+		return
+	end
+	if startAtOne then pillar.Transparency = 1 end
+	local ok, tween = pcall(function()
+		return TweenService:Create(pillar, TweenInfo.new(duration, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
+			Transparency = target,
+		})
+	end)
+	if not ok or not tween then
+		pillar.Transparency = target
+		return
+	end
+	table.insert(snapshot.Tweens, tween)
+	tween.Completed:Once(function()
+		removeVisibilityTween(snapshot, tween)
+	end)
+	local played = pcall(function() tween:Play() end)
+	if not played then
+		pcall(function() tween:Cancel() end)
+		removeVisibilityTween(snapshot, tween)
+		pillar.Transparency = target
+	end
+end
+
+local function saveAndDisablePart(snapshot: PillarVisibilitySnapshot, part: BasePart)
+	saveOriginalValue(snapshot, part, "Transparency")
+	saveOriginalValue(snapshot, part, "CanCollide")
+	saveOriginalValue(snapshot, part, "CanTouch")
+	saveOriginalValue(snapshot, part, "CanQuery")
+	part.Transparency = 1
+	part.CanCollide = false
+	part.CanTouch = false
+	part.CanQuery = false
+end
+
+local function hideUnusedPillar(snapshot: PillarVisibilitySnapshot, pillar: BasePart, fadeTime: number): boolean
+	if pillar:GetAttribute("PillarFx") == true then return false end
+	table.insert(snapshot.HiddenPillars, pillar)
+	saveOriginalValue(snapshot, pillar, "Transparency")
+	saveOriginalValue(snapshot, pillar, "CanCollide")
+	saveOriginalValue(snapshot, pillar, "CanTouch")
+	saveOriginalValue(snapshot, pillar, "CanQuery")
+	pillar.CanCollide = false
+	pillar.CanTouch = false
+	pillar.CanQuery = false
+	tweenPillarTransparency(snapshot, pillar, 1, fadeTime, false)
+	for _, descendant in ipairs(pillar:GetDescendants()) do
+		if descendant:GetAttribute("PillarFx") == true then continue end
+		local typedDescendant = descendant :: any
+		if descendant:IsA("Decal") or descendant:IsA("Texture") then
+			saveOriginalValue(snapshot, descendant, "Transparency")
+			typedDescendant.Transparency = 1
+		elseif descendant:IsA("BillboardGui") or descendant:IsA("SurfaceGui") then
+			saveOriginalValue(snapshot, descendant, "Enabled")
+			typedDescendant.Enabled = false
+		elseif descendant:IsA("ParticleEmitter") or descendant:IsA("Light") or descendant:IsA("Beam") or descendant:IsA("Trail") then
+			saveOriginalValue(snapshot, descendant, "Enabled")
+			typedDescendant.Enabled = false
+		elseif descendant:IsA("BasePart") then
+			saveAndDisablePart(snapshot, descendant)
+		end
+	end
+	return true
+end
+
+local function revealUsedPillar(snapshot: PillarVisibilitySnapshot, pillar: BasePart, fadeTime: number)
+	if fadeTime <= 0 or pillar:GetAttribute("PillarFx") == true then return end
+	local originalTransparency = pillar.Transparency
+	tweenPillarTransparency(snapshot, pillar, originalTransparency, fadeTime, true)
+end
+
+local function restorePillarVisibility(snapshot: PillarVisibilitySnapshot): number
+	for _, tween in ipairs(table.clone(snapshot.Tweens)) do
+		pcall(function() tween:Cancel() end)
+	end
+	table.clear(snapshot.Tweens)
+	local restoredCount = #snapshot.HiddenPillars
+	for instance, values in pairs(snapshot.OriginalValues) do
+		if instance.Parent then
+			for propertyName, value in pairs(values) do
+				pcall(function() (instance :: any)[propertyName] = value end)
+			end
+		end
+	end
+	table.clear(snapshot.OriginalValues)
+	table.clear(snapshot.HiddenPillars)
+	return restoredCount
 end
 
 local function getLabels(pillar: BasePart): (TextLabel?, TextLabel?)
@@ -346,7 +463,10 @@ local function cleanupArenaState(state: ArenaState)
 		end
 	end
 
+	local restoredCount = restorePillarVisibility(state.Visibility)
 	stateByModel[state.Arena.Model] = nil
+	visibilityByModel[state.Arena.Model] = nil
+	debugPillarFx(string.format("restored %d hidden pillars", restoredCount))
 	if Config.Debug and Config.Debug.PillarFx == true then
 		local leftover = 0
 		for _, record in ipairs(state.Pillars) do
@@ -363,6 +483,13 @@ function PillarService.Setup(arena: ArenaData, participants: {any})
 	local existingState = stateByModel[arena.Model]
 	if existingState then
 		cleanupArenaState(existingState)
+	else
+		local existingVisibility = visibilityByModel[arena.Model]
+		if existingVisibility then
+			local restoredCount = restorePillarVisibility(existingVisibility)
+			visibilityByModel[arena.Model] = nil
+			debugPillarFx(string.format("restored %d hidden pillars", restoredCount))
+		end
 	end
 
 	local state: ArenaState = {
@@ -373,6 +500,11 @@ function PillarService.Setup(arena: ArenaData, participants: {any})
 		Connections = {},
 		AnchoredRoots = {},
 		HighlightEmitters = {},
+		Visibility = {
+			OriginalValues = {},
+			Tweens = {},
+			HiddenPillars = {},
+		},
 		HighlightTask = nil,
 		HighlightToken = 0,
 		Cleaned = false,
@@ -381,18 +513,38 @@ function PillarService.Setup(arena: ArenaData, participants: {any})
 		CrownUpdatePending = false,
 	}
 
-	for _, pillar in ipairs(arena.Pillars) do
+	local sortedPillars: {{Part: BasePart, OriginalIndex: number, Number: number?}} = {}
+	for originalIndex, pillar in ipairs(arena.Pillars) do
 		if pillar and pillar:IsA("BasePart") then
-			PillarFx.Clear(pillar)
-			pillar.Anchored = true
-			local record = makePillarRecord(pillar)
-			table.insert(state.Pillars, record)
-			setPillarHeight(record, Config.Pillars.BaseHeight)
-			setLabels(record, "", "0")
+			local parsedNumber = string.match(pillar.Name, "Pillar_(%d+)")
+			table.insert(sortedPillars, {
+				Part = pillar,
+				OriginalIndex = originalIndex,
+				Number = if parsedNumber then tonumber(parsedNumber) else nil,
+			})
 		end
+	end
+	table.sort(sortedPillars, function(left, right)
+		if left.Number ~= nil and right.Number ~= nil then
+			if left.Number == right.Number then return left.OriginalIndex < right.OriginalIndex end
+			return left.Number < right.Number
+		end
+		if left.Number ~= nil then return true end
+		if right.Number ~= nil then return false end
+		return left.OriginalIndex < right.OriginalIndex
+	end)
+	for _, item in ipairs(sortedPillars) do
+		local pillar = item.Part
+		PillarFx.Clear(pillar)
+		pillar.Anchored = true
+		local record = makePillarRecord(pillar)
+		table.insert(state.Pillars, record)
+		setPillarHeight(record, Config.Pillars.BaseHeight)
+		setLabels(record, "", "0")
 	end
 
 	stateByModel[arena.Model] = state
+	visibilityByModel[arena.Model] = state.Visibility
 	if #participants > #state.Pillars then
 		warnPillar(string.format(
 			"arena %s has %d pillars but received %d participants; extra participants will not be assigned",
@@ -400,6 +552,20 @@ function PillarService.Setup(arena: ArenaData, participants: {any})
 			#state.Pillars,
 			#participants
 		))
+	end
+
+	local usedCount = math.min(#participants, #state.Pillars)
+	local fadeTime = math.max(0, tonumber(Config.Pillars.HideFadeTime) or 0)
+	local hiddenNames = {}
+	for index, record in ipairs(state.Pillars) do
+		if index <= usedCount then
+			revealUsedPillar(state.Visibility, record.Part, fadeTime)
+		elseif Config.Pillars.HideUnused == true and hideUnusedPillar(state.Visibility, record.Part, fadeTime) then
+			table.insert(hiddenNames, record.Part.Name)
+		end
+	end
+	if #hiddenNames > 0 then
+		debugPillarFx(string.format("hidden unused pillars: %s (used=%d)", table.concat(hiddenNames, ", "), usedCount))
 	end
 
 	for index, participant in ipairs(participants) do
@@ -777,6 +943,14 @@ function PillarService.Cleanup(arena: ArenaData, _participants: {any})
 			end
 		end
 	end
+
+	local restoredCount = 0
+	local visibility = visibilityByModel[arena.Model]
+	if visibility then
+		restoredCount = restorePillarVisibility(visibility)
+		visibilityByModel[arena.Model] = nil
+	end
+	debugPillarFx(string.format("restored %d hidden pillars", restoredCount))
 
 	if Config.Debug and Config.Debug.PillarFx == true then
 		local leftover = 0
