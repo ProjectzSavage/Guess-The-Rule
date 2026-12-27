@@ -126,6 +126,24 @@ local function warnOnce(key: string, message: string)
 	warn(string.format("%s: %s", Config.Game.DisplayName, message))
 end
 
+local function safeFx(name: string, fn: any, ...: any): (boolean, any)
+	local ok: boolean
+	local result: any
+	if type(fn) == "function" then
+		ok, result = pcall(fn, ...)
+	else
+		ok, result = false, "function is unavailable"
+	end
+	if not ok then
+		local warningKey = "optional-effect:" .. tostring(name)
+		if not warned[warningKey] then
+			warned[warningKey] = true
+			pcall(warn, string.format("[Tutorial] %s failed: %s", tostring(name), tostring(result)))
+		end
+	end
+	return ok, result
+end
+
 local function debugTutorial(label: string)
 	if Config.Debug.Tutorial ~= true then return end
 	local elapsed = if tutorialZeroClock then os.clock() - tutorialZeroClock
@@ -216,6 +234,14 @@ local function addTween(tween: Tween): Tween
 		if index then table.remove(activeTweens, index) end
 	end)
 	return tween
+end
+
+local function createOptionalTween(name: string, object: Instance, info: TweenInfo, goals: {[string]: any}): Tween?
+	local created, tween = safeFx(name, Services.TweenService.Create, Services.TweenService, object, info, goals)
+	if not created or not tween then return nil end
+	local tracked = safeFx(name, addTween, tween)
+	if not tracked then return nil end
+	return tween :: Tween
 end
 
 TutorialController._screenInset = function(): Vector2
@@ -340,8 +366,9 @@ TutorialController._updateProgressDots = function()
 			transparency = 0.45
 		end
 		if Config.UI.Enabled == true and Config.UI.ReducedMotion ~= true and (dot.BackgroundColor3 ~= color or math.abs(dot.BackgroundTransparency - transparency) > 0.001) then
-			local dotTween = addTween(Services.TweenService:Create(dot, TweenInfo.new(0.18, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), { BackgroundColor3 = color, BackgroundTransparency = transparency }))
-			dotTween:Play()
+			local dotTween = createOptionalTween("progress dots transition", dot, TweenInfo.new(0.18, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), { BackgroundColor3 = color, BackgroundTransparency = transparency })
+			local played = if dotTween then safeFx("progress dots transition", dotTween.Play, dotTween) else false
+			if not played then dot.BackgroundColor3 = color; dot.BackgroundTransparency = transparency end
 		else
 			dot.BackgroundColor3 = color
 			dot.BackgroundTransparency = transparency
@@ -360,7 +387,7 @@ TutorialController._showWrongClickHint = function()
 	local now = os.clock()
 	if now - wrongClickLastAt < 0.6 or not active or exiting then return end
 	wrongClickLastAt = now
-	if uiAnimator and type(uiAnimator.Shake) == "function" and coachFrame then pcall(uiAnimator.Shake, coachFrame) end
+	if uiAnimator and type(uiAnimator.Shake) == "function" and coachFrame then safeFx("UIAnimator.Shake", uiAnimator.Shake, coachFrame) end
 	TutorialController._playSound("Error")
 	if not hintLabel or not coachFrame then return end
 	hintToken += 1
@@ -375,15 +402,24 @@ TutorialController._showWrongClickHint = function()
 	hintLabel.ZIndex = Config.Tutorial.ZIndex.Coach + 4
 	hintLabel.TextTransparency = 1
 	hintLabel.Visible = true
-	local fadeIn = addTween(Services.TweenService:Create(hintLabel, TweenInfo.new(0.12, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), { TextTransparency = 0 }))
-	fadeIn:Play()
+	local fadeIn = createOptionalTween("wrong-click hint transition", hintLabel, TweenInfo.new(0.12, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), { TextTransparency = 0 })
+	if fadeIn then
+		local played = safeFx("wrong-click hint transition", fadeIn.Play, fadeIn)
+		if not played then hintLabel.TextTransparency = 0 end
+	else
+		hintLabel.TextTransparency = 0
+	end
 	task.delay(math.max(0.1, tonumber(Config.Tutorial.Hint.Time) or 1.6), function()
 		if activeHintToken ~= hintToken or not hintLabel then return end
-		local fadeOut = addTween(Services.TweenService:Create(hintLabel, TweenInfo.new(0.14, Enum.EasingStyle.Quad, Enum.EasingDirection.In), { TextTransparency = 1 }))
-		fadeOut.Completed:Once(function()
-			if activeHintToken == hintToken and hintLabel then hintLabel.Visible = false end
+		local fadeOut = createOptionalTween("wrong-click hint transition", hintLabel, TweenInfo.new(0.14, Enum.EasingStyle.Quad, Enum.EasingDirection.In), { TextTransparency = 1 })
+		if not fadeOut then hintLabel.Visible = false; hintLabel.TextTransparency = 1; return end
+		local completionOk = safeFx("wrong-click hint transition", function()
+			fadeOut.Completed:Once(function()
+				if activeHintToken == hintToken and hintLabel then hintLabel.Visible = false end
+			end)
 		end)
-		fadeOut:Play()
+		local played = safeFx("wrong-click hint transition", fadeOut.Play, fadeOut)
+		if not completionOk or not played then hintLabel.Visible = false; hintLabel.TextTransparency = 1 end
 	end)
 end
 
@@ -411,16 +447,16 @@ TutorialController._onWrongClickInput = function(_input: InputObject, _processed
 	if currentStep.id == "Pick" and tutorialData then target = RoundUI.GetGridCard(tutorialData.GuideCardId)
 	elseif currentStep.id == "Rule" and tutorialData then target = RoundUI.GetRuleOption(tutorialData.GuideOptionId) end
 	if target and TutorialController._pointInside(target, point) then return end
-	TutorialController._showWrongClickHint()
+	safeFx("wrong-click hint", TutorialController._showWrongClickHint)
 end
 
 local function cancelTweenList()
 	local pending = table.clone(activeTweens)
 	table.clear(activeTweens)
-	for _, tween in ipairs(pending) do pcall(function() tween:Cancel() end) end
-	if progressTween then pcall(function() progressTween:Cancel() end); progressTween = nil end
+	for _, tween in ipairs(pending) do safeFx("transition tween cancel", tween.Cancel, tween) end
+	if progressTween then safeFx("prompt progress transition cancel", progressTween.Cancel, progressTween); progressTween = nil end
 	if coachMoveTween then
-		pcall(function() coachMoveTween:Cancel() end)
+		safeFx("coach placement transition cancel", coachMoveTween.Cancel, coachMoveTween)
 		coachMoveTween = nil
 	end
 end
@@ -448,7 +484,7 @@ local function schedule(delaySeconds: number, token: number, callback: () -> ())
 end
 
 TutorialController._playSound = function(name: string)
-	if soundController and type(soundController.Play) == "function" then soundController.Play(name) end
+	if soundController and type(soundController.Play) == "function" then safeFx("SoundController.Play", soundController.Play, name) end
 end
 
 local function restoreTutorialCorrectCooldown()
@@ -711,7 +747,7 @@ end
 
 local function animateProgressCountdown(duration: number)
 	if not progressFill or not progressBaseSize then return end
-	if progressTween then progressTween:Cancel(); progressTween = nil end
+	if progressTween then safeFx("prompt progress transition cancel", progressTween.Cancel, progressTween); progressTween = nil end
 	local base = progressBaseSize
 	local emptySize = UDim2.new(0, 0, base.Y.Scale, base.Y.Offset)
 	progressFill.Size = base
@@ -719,12 +755,16 @@ local function animateProgressCountdown(duration: number)
 		progressFill.Size = emptySize
 		return
 	end
-	local tween = Services.TweenService:Create(progressFill, TweenInfo.new(duration, Enum.EasingStyle.Linear, Enum.EasingDirection.Out), { Size = emptySize })
-	progressTween = addTween(tween)
-	tween.Completed:Once(function()
-		if progressTween == tween then progressTween = nil end
+	local tween = createOptionalTween("prompt progress transition", progressFill, TweenInfo.new(duration, Enum.EasingStyle.Linear, Enum.EasingDirection.Out), { Size = emptySize })
+	if not tween then progressFill.Size = emptySize; progressTween = nil; return end
+	progressTween = tween
+	local completionOk = safeFx("prompt progress transition", function()
+		tween.Completed:Once(function()
+			if progressTween == tween then progressTween = nil end
+		end)
 	end)
-	tween:Play()
+	local played = safeFx("prompt progress transition", tween.Play, tween)
+	if not completionOk or not played then progressFill.Size = emptySize; progressTween = nil end
 end
 
 local function updatePromptSeconds(seconds: number)
@@ -744,14 +784,23 @@ local function animateFade(value: number, token: number, callback: (() -> ())?)
 		if callback and token == flowToken then callback() end
 		return
 	end
-	local tween = addTween(Services.TweenService:Create(frame, TweenInfo.new(Config.Tutorial.FadeTime, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), { BackgroundTransparency = value }))
-	tween.Completed:Once(function(playbackState)
-		if token ~= flowToken then return end
-		if playbackState == Enum.PlaybackState.Completed then
-			if callback then callback() end
-		end
+	local tween = createOptionalTween("fade transition", frame, TweenInfo.new(Config.Tutorial.FadeTime, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), { BackgroundTransparency = value })
+	if not tween then
+		frame.BackgroundTransparency = value
+		if callback and token == flowToken then safeFx("fade transition callback", callback) end
+		return
+	end
+	local completionOk = safeFx("fade transition", function()
+		tween.Completed:Once(function(playbackState)
+			if token ~= flowToken then return end
+			if playbackState == Enum.PlaybackState.Completed and callback then safeFx("fade transition callback", callback) end
+		end)
 	end)
-	tween:Play()
+	local played = safeFx("fade transition", tween.Play, tween)
+	if not completionOk or not played then
+		frame.BackgroundTransparency = value
+		if callback and token == flowToken then safeFx("fade transition callback", callback) end
+	end
 end
 
 local function setFrameClosed(frame: GuiObject?)
@@ -759,7 +808,8 @@ local function setFrameClosed(frame: GuiObject?)
 	frame.Active = false
 	setInteractable(frame, false)
 	if uiAnimator and type(uiAnimator.Close) == "function" then
-		uiAnimator.Close(frame, true)
+		local closed = safeFx("UIAnimator.Close", uiAnimator.Close, frame, true)
+		if not closed then frame.Visible = false end
 	else
 		frame.Visible = false
 	end
@@ -770,7 +820,7 @@ local function openPrompt()
 	promptFrame.Visible = true
 	promptFrame.Active = true
 	setInteractable(promptFrame, true)
-	if uiAnimator and type(uiAnimator.Open) == "function" then uiAnimator.Open(promptFrame) end
+	if uiAnimator and type(uiAnimator.Open) == "function" then safeFx("UIAnimator.Open", uiAnimator.Open, promptFrame) end
 end
 
 local function setCountdownButtonText(button: GuiButton?, text: string)
@@ -788,7 +838,7 @@ TutorialController._cancelGrowAnimations = function()
 	growRunToken += 1
 	for _, connection in ipairs(growConnections) do connection:Disconnect() end
 	table.clear(growConnections)
-	for _, tween in ipairs(growTweens) do pcall(function() tween:Cancel() end) end
+	for _, tween in ipairs(growTweens) do safeFx("Grow tween cancel", tween.Cancel, tween) end
 	table.clear(growTweens)
 	growReady = false
 end
@@ -799,7 +849,7 @@ local function clearArenaFx(arena: Model?)
 	local pillars = arena:FindFirstChild("Pillars")
 	if pillars then
 		for _, descendant in ipairs(pillars:GetDescendants()) do
-			if descendant:IsA("BasePart") then pcall(PillarFx.Clear, descendant) end
+			if descendant:IsA("BasePart") then safeFx("PillarFx.Clear", PillarFx.Clear, descendant) end
 		end
 	end
 	local leftover = 0
@@ -1120,7 +1170,7 @@ end
 updateCoachPlacement = function()
 	if not coachFrame or not coachFrame.Parent or not gui then return end
 	if Config.Tutorial.Coach.Movable ~= true then
-		if coachMoveTween then coachMoveTween:Cancel(); coachMoveTween = nil end
+		if coachMoveTween then safeFx("coach placement transition cancel", coachMoveTween.Cancel, coachMoveTween); coachMoveTween = nil end
 		return
 	end
 	local spotlightRoot = gui:FindFirstChild("TutorialSpotlight")
@@ -1136,7 +1186,8 @@ updateCoachPlacement = function()
 	local height = math.max(1, math.min(wantedHeight, viewport.Y - margin * 2))
 	coachFrame.Size = UDim2.fromOffset(width, height)
 	coachFrame.AnchorPoint = Vector2.new(0.5, 0.5)
-	local hole = TutorialSpotlight.GetHoleRect()
+	local holeOk, hole = safeFx("TutorialSpotlight.GetHoleRect", TutorialSpotlight.GetHoleRect)
+	if not holeOk then hole = nil end
 	local holeExpanded = if hole then {
 		X = hole.X - margin,
 		Y = hole.Y - margin,
@@ -1187,14 +1238,15 @@ updateCoachPlacement = function()
 	local x = math.clamp(chosen.X + width * 0.5, margin + width * 0.5, math.max(margin + width * 0.5, viewport.X - margin - width * 0.5))
 	local y = math.clamp(chosen.Y + height * 0.5, margin + height * 0.5, math.max(margin + height * 0.5, viewport.Y - margin - height * 0.5))
 	local position = UDim2.fromOffset(x, y)
-	if coachMoveTween then coachMoveTween:Cancel(); coachMoveTween = nil end
+	if coachMoveTween then safeFx("coach placement transition cancel", coachMoveTween.Cancel, coachMoveTween); coachMoveTween = nil end
 	if Config.UI.Enabled == true and Config.UI.ReducedMotion ~= true and Config.Tutorial.Coach.MoveTime > 0 then
-		coachMoveTween = addTween(Services.TweenService:Create(coachFrame, TweenInfo.new(Config.Tutorial.Coach.MoveTime, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), { Position = position }))
-		coachMoveTween:Play()
+		coachMoveTween = createOptionalTween("coach placement transition", coachFrame, TweenInfo.new(Config.Tutorial.Coach.MoveTime, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), { Position = position })
+		local played = if coachMoveTween then safeFx("coach placement transition", coachMoveTween.Play, coachMoveTween) else false
+		if not played then coachFrame.Position = position end
 	else
 		coachFrame.Position = position
 	end
-	TutorialController._updateProgressDots()
+	safeFx("progress dots", TutorialController._updateProgressDots)
 end
 
 local function setNextButton(step: {[string]: any})
@@ -1217,14 +1269,16 @@ TutorialController._animateCoachStep = function()
 	if coachScale then
 		coachScale.Scale = if reducedMotion then 1 else 0.92
 		if not reducedMotion and popTime > 0 then
-			local pop = addTween(Services.TweenService:Create(coachScale, TweenInfo.new(popTime, Enum.EasingStyle.Back, Enum.EasingDirection.Out), { Scale = 1 }))
-			pop:Play()
+			local pop = createOptionalTween("coach pop transition", coachScale, TweenInfo.new(popTime, Enum.EasingStyle.Back, Enum.EasingDirection.Out), { Scale = 1 })
+			local played = if pop then safeFx("coach pop transition", pop.Play, pop) else false
+			if not played then coachScale.Scale = 1 end
 		end
 	end
 	local backgroundTime = if reducedMotion then fadeTime else math.min(popTime, fadeTime)
 	if backgroundTime > 0 then
-		local backgroundFade = addTween(Services.TweenService:Create(coachFrame, TweenInfo.new(backgroundTime, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), { BackgroundTransparency = backgroundTarget }))
-		backgroundFade:Play()
+		local backgroundFade = createOptionalTween("coach background transition", coachFrame, TweenInfo.new(backgroundTime, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), { BackgroundTransparency = backgroundTarget })
+		local played = if backgroundFade then safeFx("coach background transition", backgroundFade.Play, backgroundFade) else false
+		if not played then coachFrame.BackgroundTransparency = backgroundTarget end
 	else
 		coachFrame.BackgroundTransparency = backgroundTarget
 	end
@@ -1232,7 +1286,7 @@ end
 
 local function showCoachStep(step: {[string]: any}, index: number, stepCount: number)
 	cancelTweenList()
-	TutorialController._hideHint()
+	safeFx("hint hide", TutorialController._hideHint)
 	progressStepIndex = index
 	progressStepCount = stepCount
 	if coachFrame then
@@ -1253,8 +1307,11 @@ local function showCoachStep(step: {[string]: any}, index: number, stepCount: nu
 			coachBodyLabel.Text = body
 			local fadeTime = math.max(0, tonumber(Config.Tutorial.Transition.TextFadeTime) or 0.15)
 			if fadeTime > 0 then
-				local textFade = addTween(Services.TweenService:Create(coachBodyLabel, TweenInfo.new(fadeTime, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), { TextTransparency = 0 }))
-				textFade:Play()
+				local created, textFade = safeFx("coach text transition", function()
+					return createOptionalTween("coach text transition", coachBodyLabel, TweenInfo.new(fadeTime, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), { TextTransparency = 0 })
+				end)
+				local played = if created and textFade then safeFx("coach text transition", textFade.Play, textFade) else false
+				if not played then coachBodyLabel.TextTransparency = 0 end
 			else
 				coachBodyLabel.TextTransparency = 0
 			end
@@ -1278,19 +1335,19 @@ local function showCoachStep(step: {[string]: any}, index: number, stepCount: nu
 		setInteractable(coachFrame, true)
 	end
 	enforceCoachLayer()
-	TutorialController._animateCoachStep()
-	if step.advance == "next" and nextButton and uiAnimator and type(uiAnimator.Pulse) == "function" then pcall(uiAnimator.Pulse, nextButton) end
+	safeFx("coach transition", TutorialController._animateCoachStep)
+	if step.advance == "next" and nextButton and uiAnimator and type(uiAnimator.Pulse) == "function" then safeFx("UIAnimator.Pulse", uiAnimator.Pulse, nextButton) end
 	TutorialController._playSound("TutorialStep")
-	updateCoachPlacement()
-	TutorialController._updateProgressDots()
+	safeFx("coach placement transition", updateCoachPlacement)
+	safeFx("progress dots", TutorialController._updateProgressDots)
 	local expectedStepToken = stepToken
 	task.defer(function()
-		if expectedStepToken == stepToken and currentStep == step then TutorialController._updateProgressDots() end
+		if expectedStepToken == stepToken and currentStep == step then safeFx("progress dots", TutorialController._updateProgressDots) end
 	end)
 	local camera = Services.Workspace.CurrentCamera
 	if camera and not coachViewportConnection then
 		coachViewportConnection = camera:GetPropertyChangedSignal("ViewportSize"):Connect(function()
-			task.defer(updateCoachPlacement)
+			task.defer(function() safeFx("coach placement transition", updateCoachPlacement) end)
 		end)
 	end
 end
@@ -1390,12 +1447,12 @@ local function runStepSideEffects(step: {[string]: any}, previousStep: {[string]
 		ruleConfettiPlayed = true
 		local origin = if tutorialData then RoundUI.GetRuleOption(tutorialData.GuideOptionId) else nil
 		local count = math.max(0, tonumber(Config.Tutorial.Confetti.Count) or 0)
-		pcall(TutorialSpotlight.Confetti, origin, count)
+		safeFx("TutorialSpotlight.Confetti", TutorialSpotlight.Confetti, origin, count)
 	end
 	if step.id == "Finish" and Config.Tutorial.Confetti.OnFinish == true and not finishConfettiPlayed then
 		finishConfettiPlayed = true
 		local count = math.max(0, tonumber(Config.Tutorial.Confetti.FinishCount) or 0)
-		pcall(TutorialSpotlight.Confetti, nil, count)
+		safeFx("TutorialSpotlight.Confetti", TutorialSpotlight.Confetti, nil, count)
 	end
 	if step.id == "Pick" and tutorialData then RoundUI.ScrollToCard(tutorialData.GuideCardId, false) end
 	if step.id == "Rule" and tutorialData then
@@ -1462,7 +1519,7 @@ goToStep = function(index: number, expectedToken: number?, requestedExitReason: 
 	currentStepId = step.id
 	tutorialTimeline(string.format("goToStep begin step=%s index=%d token=%d", step.id, index, currentStepToken))
 	local success, failure = xpcall(function()
-		TutorialSpotlight.SetHandEnabled(Config.Tutorial.Hand.Enabled == true)
+		safeFx("TutorialSpotlight.SetHandEnabled", TutorialSpotlight.SetHandEnabled, Config.Tutorial.Hand.Enabled == true)
 		if currentStepToken ~= stepToken or not active or exiting then return end
 
 		local coachOk, coachFailure = xpcall(function()
@@ -1526,7 +1583,7 @@ goToStep = function(index: number, expectedToken: number?, requestedExitReason: 
 				return { X = coachFrame.AbsolutePosition.X, Y = coachFrame.AbsolutePosition.Y, W = coachFrame.AbsoluteSize.X, H = coachFrame.AbsoluteSize.Y }
 			end
 
-			TutorialSpotlight.Show(targetsForStep, spotOptions)
+			safeFx("TutorialSpotlight.Show", TutorialSpotlight.Show, targetsForStep, spotOptions)
 		end, debug.traceback)
 		tutorialTimeline(string.format("Spotlight.Show end step=%s token=%d", step.id, currentStepToken))
 		if not showOk then
@@ -1618,19 +1675,25 @@ local function showConfirm(context: string)
 	confirmFrame.Visible = true
 	confirmFrame.Active = true
 	setInteractable(confirmFrame, true)
-	if uiAnimator and type(uiAnimator.Open) == "function" then uiAnimator.Open(confirmFrame) end
+	if uiAnimator and type(uiAnimator.Open) == "function" then safeFx("UIAnimator.Open", uiAnimator.Open, confirmFrame) end
 end
 
 local function closePromptAtZero()
 	if promptFrame then
 		promptFrame.Active = false
 		setInteractable(promptFrame, false)
-		if uiAnimator and type(uiAnimator.Close) == "function" then uiAnimator.Close(promptFrame, false) else promptFrame.Visible = false end
+		if uiAnimator and type(uiAnimator.Close) == "function" then
+			local closed = safeFx("UIAnimator.Close", uiAnimator.Close, promptFrame, false)
+			if not closed then promptFrame.Visible = false end
+		else promptFrame.Visible = false end
 	end
 	if confirmFrame then
 		confirmFrame.Active = false
 		setInteractable(confirmFrame, false)
-		if uiAnimator and type(uiAnimator.Close) == "function" then uiAnimator.Close(confirmFrame, false) else confirmFrame.Visible = false end
+		if uiAnimator and type(uiAnimator.Close) == "function" then
+			local closed = safeFx("UIAnimator.Close", uiAnimator.Close, confirmFrame, false)
+			if not closed then confirmFrame.Visible = false end
+		else confirmFrame.Visible = false end
 	end
 	if coachFrame then coachFrame.Visible = false end
 end
@@ -1639,7 +1702,7 @@ local function finishPromptCountdown(token: number)
 	if token ~= flowToken or not active or exiting or not promptActive then return end
 	promptActive = false
 	promptEndsAt = nil
-	if progressTween then progressTween:Cancel(); progressTween = nil end
+	if progressTween then safeFx("prompt progress transition cancel", progressTween.Cancel, progressTween); progressTween = nil end
 	if progressFill and progressBaseSize then progressFill.Size = UDim2.new(0, 0, progressBaseSize.Y.Scale, progressBaseSize.Y.Offset) end
 	currentState = "Starting"
 	cancelScheduled()
@@ -1695,8 +1758,8 @@ local function finishExit(token: number, toastText: string?, wasRealAbort: boole
 	cardsById = {}
 	activeOptionOrder = {}
 	roundOptionsReady = false
-	TutorialSpotlight.Hide(true)
-	TutorialController._hideHint()
+	safeFx("TutorialSpotlight.Hide", TutorialSpotlight.Hide, true)
+	safeFx("hint hide", TutorialController._hideHint)
 	if progressFrame then progressFrame.Visible = false end
 	progressStepIndex = 0
 	progressStepCount = 0
@@ -1729,15 +1792,15 @@ exitTutorial = function(reason: string, withFade: boolean, showToast: boolean)
 			preparationToken += 1
 			cancelScheduled()
 			cancelTweenList()
-			TutorialSpotlight.Hide(true)
+			safeFx("TutorialSpotlight.Hide", TutorialSpotlight.Hide, true)
 			finishExit(flowToken, nil, false)
 		else
-			TutorialSpotlight.Hide(true)
+			safeFx("TutorialSpotlight.Hide", TutorialSpotlight.Hide, true)
 		end
 		return
 	end
 	if not active and not prepared and not activeArena then
-		TutorialSpotlight.Hide(true)
+		safeFx("TutorialSpotlight.Hide", TutorialSpotlight.Hide, true)
 		return
 	end
 	exiting = true
@@ -1750,7 +1813,7 @@ exitTutorial = function(reason: string, withFade: boolean, showToast: boolean)
 	local token = flowToken
 	cancelScheduled()
 	cancelTweenList()
-	TutorialSpotlight.Hide(true)
+	safeFx("TutorialSpotlight.Hide", TutorialSpotlight.Hide, true)
 	if focusSubscription and type(focusSubscription.Disconnect) == "function" then focusSubscription:Disconnect(); focusSubscription = nil end
 	if promptFrame then promptFrame.Active = false; setInteractable(promptFrame, false) end
 	if confirmFrame then confirmFrame.Active = false; setInteractable(confirmFrame, false) end
@@ -1762,8 +1825,13 @@ exitTutorial = function(reason: string, withFade: boolean, showToast: boolean)
 	for _, frame in ipairs({ promptFrame, confirmFrame, coachFrame }) do
 		if frame then
 			if frame == coachFrame and Config.Tutorial.Coach.Movable ~= true then
-				if uiAnimator and type(uiAnimator.Close) == "function" then uiAnimator.Close(frame, false) else frame.Visible = false end
-			elseif uiAnimator and type(uiAnimator.Close) == "function" then uiAnimator.Close(frame, true)
+				if uiAnimator and type(uiAnimator.Close) == "function" then
+					local closed = safeFx("UIAnimator.Close", uiAnimator.Close, frame, false)
+					if not closed then frame.Visible = false end
+				else frame.Visible = false end
+			elseif uiAnimator and type(uiAnimator.Close) == "function" then
+				local closed = safeFx("UIAnimator.Close", uiAnimator.Close, frame, true)
+				if not closed then frame.Visible = false end
 			else frame.Visible = false end
 		end
 	end
@@ -2019,11 +2087,11 @@ local function startPrompt()
 	if subLabel then subLabel.Text = Config.Tutorial.Text.JoinSub end
 	if questionLabel then questionLabel.Text = Config.Tutorial.Text.ConfirmQuestion end
 	if confirmBodyLabel then confirmBodyLabel.Text = Config.Tutorial.Text.ConfirmBody end
-	if progressTween then progressTween:Cancel(); progressTween = nil end
+	if progressTween then safeFx("prompt progress transition cancel", progressTween.Cancel, progressTween); progressTween = nil end
 	if progressFill and progressBaseSize then progressFill.Size = progressBaseSize end
 	setButtonEnabled(cancelButton, true)
 	if skipButton and tutorialData then setCountdownButtonText(skipButton, tutorialData.Coach.Skip) end
-	TutorialSpotlight.Hide(true)
+	safeFx("TutorialSpotlight.Hide", TutorialSpotlight.Hide, true)
 	if uiController and type(uiController.SetTutorialMode) == "function" then
 		uiController.SetTutorialMode(true, nil, abortSilently)
 		tutorialModeSet = true
@@ -2114,7 +2182,7 @@ beginGrow = function(token: number)
 	end
 	local function playFx(functionName: string, pillar: BasePart, ...: any)
 		local method = (PillarFx :: any)[functionName]
-		if type(method) == "function" then pcall(method, pillar, ...) end
+			safeFx("PillarFx." .. functionName, method, pillar, ...)
 	end
 	local function addGrowState(participant: {[string]: any})
 		local candidate = pillars:FindFirstChild("Pillar_" .. tostring(participant.PillarIndex))
@@ -2189,7 +2257,7 @@ beginGrow = function(token: number)
 		if runToken ~= growRunToken or token ~= flowToken or not active or exiting or growReady then return end
 		for _, connection in ipairs(growConnections) do connection:Disconnect() end
 		table.clear(growConnections)
-		for _, tween in ipairs(growTweens) do pcall(function() tween:Cancel() end) end
+		for _, tween in ipairs(growTweens) do safeFx("Grow tween cancel", tween.Cancel, tween) end
 		table.clear(growTweens)
 		if failsafe then
 			for _, state in ipairs(states) do
@@ -2403,9 +2471,9 @@ local function initializeReferences(screenGui: ScreenGui): boolean
 	setRootZ(confirmFrame, Config.Tutorial.ZIndex.Confirm)
 	setRootZ(fadeFrame, Config.Tutorial.ZIndex.Fade)
 	TutorialController._createCoachVisuals()
-	TutorialSpotlight.Init(gui)
+	safeFx("TutorialSpotlight.Init", TutorialSpotlight.Init, gui)
 	for _, button in ipairs({ cancelButton, yesButton, noButton, nextButton, skipButton }) do
-		if button and uiAnimator and type(uiAnimator.BindButton) == "function" then uiAnimator.BindButton(button) end
+		if button and uiAnimator and type(uiAnimator.BindButton) == "function" then safeFx("UIAnimator.BindButton", uiAnimator.BindButton, button) end
 	end
 	setFrameClosed(promptFrame)
 	setFrameClosed(confirmFrame)
@@ -2460,6 +2528,28 @@ function TutorialController.SetDependencies(controller: any, animator: any, soun
 end
 
 function TutorialController.Init(screenGui: ScreenGui)
+	if Config.Debug.Tutorial == true and TutorialController._apiCheckDone ~= true then
+		TutorialController._apiCheckDone = true
+		local apiCount = 0
+		local missingCount = 0
+		local function checkApi(moduleName: string, moduleValue: any, functionName: string)
+			apiCount += 1
+			if type(moduleValue) ~= "table" or type(moduleValue[functionName]) ~= "function" then
+				missingCount += 1
+				print(string.format("[Tutorial] api missing: %s.%s", moduleName, functionName))
+			end
+		end
+		local function checkGroup(moduleName: string, moduleValue: any, names: {string})
+			for _, functionName in ipairs(names) do checkApi(moduleName, moduleValue, functionName) end
+		end
+		checkGroup("TutorialSpotlight", TutorialSpotlight, { "Init", "Show", "GetHoleRect", "SetHandEnabled", "Confetti", "Hide", "Destroy" })
+		checkGroup("SoundController", soundController, { "Play" })
+		checkGroup("UIAnimator", uiAnimator, { "Shake", "Open", "Close", "Pulse", "BindButton" })
+		checkGroup("UIController", uiController, { "Emit", "Listen", "SetTutorialMode", "SetState", "Toast", "StopTimer", "StartTimer", "GetState" })
+		checkGroup("RoundUI", RoundUI, { "GetGridCard", "GetRuleOption", "GetReturnButton", "GetFocusHint", "GetGridPanel", "GetGridContainer", "GetFocusLayer", "GetFocusCard", "SetTutorialTargetIds", "SetTutorialCardFilter", "SetTutorialOptionFilter", "ScrollToCard", "OnFocusChanged" })
+		checkGroup("PillarFx", PillarFx, { "Clear", "StartGrow", "StopGrow", "Landed", "SetCrown" })
+		if missingCount == 0 then print(string.format("[Tutorial] api check ok (%d functions)", apiCount)) end
+	end
 	TutorialController.Destroy()
 	gui = screenGui
 	initialized = true
@@ -2510,7 +2600,7 @@ function TutorialController.Destroy()
 	if active or prepared or exiting then
 		exitTutorial("destroyed", false, false)
 	else
-		TutorialSpotlight.Hide(true)
+		safeFx("TutorialSpotlight.Hide", TutorialSpotlight.Hide, true)
 		clearPrepared()
 	end
 	started = false
@@ -2525,7 +2615,7 @@ function TutorialController.Destroy()
 	if coachViewportConnection then coachViewportConnection:Disconnect(); coachViewportConnection = nil end
 	cancelScheduled()
 	cancelTweenList()
-	TutorialSpotlight.Destroy()
+	safeFx("TutorialSpotlight.Destroy", TutorialSpotlight.Destroy)
 	if progressFrame then progressFrame:Destroy(); progressFrame = nil end
 	table.clear(progressDots)
 	if hintLabel then hintLabel:Destroy(); hintLabel = nil end
