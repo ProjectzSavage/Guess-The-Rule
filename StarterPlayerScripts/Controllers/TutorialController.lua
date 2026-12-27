@@ -1,17 +1,20 @@
-local ContentProvider = game:GetService("ContentProvider")
-local GuiService = game:GetService("GuiService")
-local Players = game:GetService("Players")
-local ReplicatedStorage = game:GetService("ReplicatedStorage")
-local RunService = game:GetService("RunService")
-local TextService = game:GetService("TextService")
-local TweenService = game:GetService("TweenService")
-local UserInputService = game:GetService("UserInputService")
-local Workspace = game:GetService("Workspace")
+-- Group service refs to preserve headroom under Luau's module local-register limit.
+local Services = {
+	ContentProvider = game:GetService("ContentProvider"),
+	GuiService = game:GetService("GuiService"),
+	Players = game:GetService("Players"),
+	ReplicatedStorage = game:GetService("ReplicatedStorage"),
+	RunService = game:GetService("RunService"),
+	TextService = game:GetService("TextService"),
+	TweenService = game:GetService("TweenService"),
+	UserInputService = game:GetService("UserInputService"),
+	Workspace = game:GetService("Workspace"),
+}
 
-local Config = require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("Config"))
-local PillarFx = require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("PillarFx"))
+local Config = require(Services.ReplicatedStorage:WaitForChild("Shared"):WaitForChild("Config"))
+local PillarFx = require(Services.ReplicatedStorage:WaitForChild("Shared"):WaitForChild("PillarFx"))
 local TutorialController = {}
-local player = Players.LocalPlayer
+local player = Services.Players.LocalPlayer
 local controllerFolder = script.Parent
 local TutorialSpotlight = require(controllerFolder:WaitForChild("TutorialSpotlight"))
 local RoundUI = require(controllerFolder:WaitForChild("RoundUI"))
@@ -116,8 +119,6 @@ local abortSilently: () -> ()
 local beginGrow: (number) -> ()
 local onNextActivated: (number?) -> ()
 local updateCoachPlacement: () -> ()
-local updateProgressDots: () -> ()
-local cancelGrowAnimations: () -> ()
 
 local function warnOnce(key: string, message: string)
 	if warned[key] then return end
@@ -128,7 +129,7 @@ end
 local function debugTutorial(label: string)
 	if Config.Debug.Tutorial ~= true then return end
 	local elapsed = if tutorialZeroClock then os.clock() - tutorialZeroClock
-		elseif promptEndsAt then Workspace:GetServerTimeNow() - promptEndsAt
+		elseif promptEndsAt then Services.Workspace:GetServerTimeNow() - promptEndsAt
 		else 0
 	print(string.format("%s: [Tutorial +%.3fs] %s", Config.Game.DisplayName, elapsed, label))
 end
@@ -207,6 +208,7 @@ local function enforceCoachLayer()
 	setInteractable(coachFrame, true)
 end
 
+-- Keep implementation helpers on the module table to avoid exhausting local registers.
 local function addTween(tween: Tween): Tween
 	table.insert(activeTweens, tween)
 	tween.Completed:Once(function()
@@ -216,13 +218,13 @@ local function addTween(tween: Tween): Tween
 	return tween
 end
 
-local function screenInset(): Vector2
+TutorialController._screenInset = function(): Vector2
 	if gui and gui.IgnoreGuiInset then return Vector2.zero end
-	local topLeft = GuiService:GetGuiInset()
+	local topLeft = Services.GuiService:GetGuiInset()
 	return topLeft
 end
 
-local function createCoachVisuals()
+TutorialController._createCoachVisuals = function()
 	if not gui or not coachFrame then return end
 	local existingScale = coachFrame:FindFirstChild("TutorialCoachScale")
 	if existingScale and existingScale:IsA("UIScale") then
@@ -256,7 +258,7 @@ local function createCoachVisuals()
 		label.BorderSizePixel = 0
 		label.Size = UDim2.fromOffset(270, 30)
 		label.AnchorPoint = Vector2.new(0.5, 0.5)
-		label.Font = Enum.Font.GothamSemibold
+		label.Font = Enum.Font.GothamBold
 		label.TextSize = 16
 		label.TextColor3 = Color3.fromRGB(255, 230, 150)
 		label.TextStrokeTransparency = 0.6
@@ -271,7 +273,7 @@ local function createCoachVisuals()
 	end
 end
 
-updateProgressDots = function()
+TutorialController._updateProgressDots = function()
 	if not progressFrame or not coachFrame or not coachBodyLabel or not Config.Tutorial.Progress.Enabled then
 		if progressFrame then progressFrame.Visible = false end
 		return
@@ -293,7 +295,7 @@ updateProgressDots = function()
 	if available < dotSize + 4 then progressFrame.Visible = false; return end
 	local coachPosition = coachFrame.AbsolutePosition
 	local rowY = bodyBottom + available * 0.5
-	local inset = screenInset()
+	local inset = TutorialController._screenInset()
 	progressFrame.Size = UDim2.fromOffset(totalWidth, dotSize + 2)
 	progressFrame.Position = UDim2.fromOffset(coachPosition.X + coachWidth * 0.5 - inset.X, rowY - inset.Y)
 	progressFrame.ZIndex = Config.Tutorial.ZIndex.Coach + 2
@@ -338,7 +340,7 @@ updateProgressDots = function()
 			transparency = 0.45
 		end
 		if Config.UI.Enabled == true and Config.UI.ReducedMotion ~= true and (dot.BackgroundColor3 ~= color or math.abs(dot.BackgroundTransparency - transparency) > 0.001) then
-			local dotTween = addTween(TweenService:Create(dot, TweenInfo.new(0.18, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), { BackgroundColor3 = color, BackgroundTransparency = transparency }))
+			local dotTween = addTween(Services.TweenService:Create(dot, TweenInfo.new(0.18, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), { BackgroundColor3 = color, BackgroundTransparency = transparency }))
 			dotTween:Play()
 		else
 			dot.BackgroundColor3 = color
@@ -349,35 +351,35 @@ updateProgressDots = function()
 	progressFrame.Visible = true
 end
 
-local function hideHint()
+TutorialController._hideHint = function()
 	hintToken += 1
 	if hintLabel then hintLabel.Visible = false; hintLabel.TextTransparency = 1 end
 end
 
-local function showWrongClickHint()
+TutorialController._showWrongClickHint = function()
 	local now = os.clock()
 	if now - wrongClickLastAt < 0.6 or not active or exiting then return end
 	wrongClickLastAt = now
 	if uiAnimator and type(uiAnimator.Shake) == "function" and coachFrame then pcall(uiAnimator.Shake, coachFrame) end
-	playSound("Error")
+	TutorialController._playSound("Error")
 	if not hintLabel or not coachFrame then return end
 	hintToken += 1
 	local activeHintToken = hintToken
 	hintLabel.Text = Config.Tutorial.Hint.Text
 	local size = hintLabel.AbsoluteSize
-	local viewport = Workspace.CurrentCamera and Workspace.CurrentCamera.ViewportSize or Vector2.new(800, 600)
+	local viewport = Services.Workspace.CurrentCamera and Services.Workspace.CurrentCamera.ViewportSize or Vector2.new(800, 600)
 	local coachPosition = coachFrame.AbsolutePosition
 	local y = if coachPosition.Y >= size.Y + 16 then coachPosition.Y - size.Y * 0.5 - 4 else coachPosition.Y + coachFrame.AbsoluteSize.Y + size.Y * 0.5 + 4
-	local inset = screenInset()
+	local inset = TutorialController._screenInset()
 	hintLabel.Position = UDim2.fromOffset(math.clamp(coachPosition.X + coachFrame.AbsoluteSize.X * 0.5, size.X * 0.5, viewport.X - size.X * 0.5) - inset.X, math.clamp(y, size.Y * 0.5, viewport.Y - size.Y * 0.5) - inset.Y)
 	hintLabel.ZIndex = Config.Tutorial.ZIndex.Coach + 4
 	hintLabel.TextTransparency = 1
 	hintLabel.Visible = true
-	local fadeIn = addTween(TweenService:Create(hintLabel, TweenInfo.new(0.12, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), { TextTransparency = 0 }))
+	local fadeIn = addTween(Services.TweenService:Create(hintLabel, TweenInfo.new(0.12, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), { TextTransparency = 0 }))
 	fadeIn:Play()
 	task.delay(math.max(0.1, tonumber(Config.Tutorial.Hint.Time) or 1.6), function()
 		if activeHintToken ~= hintToken or not hintLabel then return end
-		local fadeOut = addTween(TweenService:Create(hintLabel, TweenInfo.new(0.14, Enum.EasingStyle.Quad, Enum.EasingDirection.In), { TextTransparency = 1 }))
+		local fadeOut = addTween(Services.TweenService:Create(hintLabel, TweenInfo.new(0.14, Enum.EasingStyle.Quad, Enum.EasingDirection.In), { TextTransparency = 1 }))
 		fadeOut.Completed:Once(function()
 			if activeHintToken == hintToken and hintLabel then hintLabel.Visible = false end
 		end)
@@ -385,31 +387,31 @@ local function showWrongClickHint()
 	end)
 end
 
-local function inputPoint(input: InputObject): Vector2?
+TutorialController._inputPoint = function(input: InputObject): Vector2?
 	if input.UserInputType == Enum.UserInputType.Touch then return Vector2.new(input.Position.X, input.Position.Y) end
-	if input.UserInputType == Enum.UserInputType.MouseButton1 then return UserInputService:GetMouseLocation() end
+	if input.UserInputType == Enum.UserInputType.MouseButton1 then return Services.UserInputService:GetMouseLocation() end
 	return nil
 end
 
-local function pointInside(guiObject: GuiObject?, point: Vector2): boolean
+TutorialController._pointInside = function(guiObject: GuiObject?, point: Vector2): boolean
 	if not guiObject or not guiObject.Visible or guiObject.AbsoluteSize.X <= 0 or guiObject.AbsoluteSize.Y <= 0 then return false end
 	local position = guiObject.AbsolutePosition
 	local size = guiObject.AbsoluteSize
 	return point.X >= position.X and point.X <= position.X + size.X and point.Y >= position.Y and point.Y <= position.Y + size.Y
 end
 
-local function onWrongClickInput(_input: InputObject, _processed: boolean)
+TutorialController._onWrongClickInput = function(_input: InputObject, _processed: boolean)
 	if not active or exiting or not currentStep or (currentStep.id ~= "Pick" and currentStep.id ~= "Rule") then return end
 	local filterEnabled = (currentStep.id == "Pick" and Config.Tutorial.LockPickToGuide == true) or (currentStep.id == "Rule" and Config.Tutorial.LockRuleToGuide == true)
 	if not filterEnabled then return end
-	local point = inputPoint(_input)
+	local point = TutorialController._inputPoint(_input)
 	if not point then return end
-	if pointInside(coachFrame, point) or pointInside(skipButton, point) then return end
+	if TutorialController._pointInside(coachFrame, point) or TutorialController._pointInside(skipButton, point) then return end
 	local target: GuiObject? = nil
 	if currentStep.id == "Pick" and tutorialData then target = RoundUI.GetGridCard(tutorialData.GuideCardId)
 	elseif currentStep.id == "Rule" and tutorialData then target = RoundUI.GetRuleOption(tutorialData.GuideOptionId) end
-	if target and pointInside(target, point) then return end
-	showWrongClickHint()
+	if target and TutorialController._pointInside(target, point) then return end
+	TutorialController._showWrongClickHint()
 end
 
 local function cancelTweenList()
@@ -445,7 +447,7 @@ local function schedule(delaySeconds: number, token: number, callback: () -> ())
 	return scheduled
 end
 
-local function playSound(name: string)
+TutorialController._playSound = function(name: string)
 	if soundController and type(soundController.Play) == "function" then soundController.Play(name) end
 end
 
@@ -466,7 +468,7 @@ local function playTutorialCorrectOnce()
 	correctSoundOriginalCooldown = originalCooldown
 	local suppression = math.max(0.5, (tonumber(Config.UI.Reveal.StageDelay) or 0.8) * 4 + 0.2)
 	soundConfig.Cooldown = math.max(originalCooldown, suppression)
-	playSound("Correct")
+	TutorialController._playSound("Correct")
 	correctSoundRestoreToken += 1
 	local restoreToken = correctSoundRestoreToken
 	task.delay(suppression, function()
@@ -717,7 +719,7 @@ local function animateProgressCountdown(duration: number)
 		progressFill.Size = emptySize
 		return
 	end
-	local tween = TweenService:Create(progressFill, TweenInfo.new(duration, Enum.EasingStyle.Linear, Enum.EasingDirection.Out), { Size = emptySize })
+	local tween = Services.TweenService:Create(progressFill, TweenInfo.new(duration, Enum.EasingStyle.Linear, Enum.EasingDirection.Out), { Size = emptySize })
 	progressTween = addTween(tween)
 	tween.Completed:Once(function()
 		if progressTween == tween then progressTween = nil end
@@ -742,7 +744,7 @@ local function animateFade(value: number, token: number, callback: (() -> ())?)
 		if callback and token == flowToken then callback() end
 		return
 	end
-	local tween = addTween(TweenService:Create(frame, TweenInfo.new(Config.Tutorial.FadeTime, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), { BackgroundTransparency = value }))
+	local tween = addTween(Services.TweenService:Create(frame, TweenInfo.new(Config.Tutorial.FadeTime, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), { BackgroundTransparency = value }))
 	tween.Completed:Once(function(playbackState)
 		if token ~= flowToken then return end
 		if playbackState == Enum.PlaybackState.Completed then
@@ -782,7 +784,7 @@ local function cancelPreparedCharacterConnection()
 	end
 end
 
-cancelGrowAnimations = function()
+TutorialController._cancelGrowAnimations = function()
 	growRunToken += 1
 	for _, connection in ipairs(growConnections) do connection:Disconnect() end
 	table.clear(growConnections)
@@ -793,7 +795,7 @@ end
 
 local function clearArenaFx(arena: Model?)
 	if not arena then return end
-	cancelGrowAnimations()
+	TutorialController._cancelGrowAnimations()
 	local pillars = arena:FindFirstChild("Pillars")
 	if pillars then
 		for _, descendant in ipairs(pillars:GetDescendants()) do
@@ -928,7 +930,7 @@ PrepareTutorial = function(token: number)
 	if not record or record.Token ~= token or record.Cancelled then return end
 	local localArena: Model? = nil
 	local ok, failure = pcall(function()
-		local tutorialFolder = ReplicatedStorage:WaitForChild("Tutorial", Config.Tutorial.PrepareTimeout)
+		local tutorialFolder = Services.ReplicatedStorage:WaitForChild("Tutorial", Config.Tutorial.PrepareTimeout)
 		if not tutorialFolder then error("ReplicatedStorage.Tutorial did not arrive before timeout") end
 		local template = tutorialFolder:WaitForChild(Config.Tutorial.ArenaName, Config.Tutorial.PrepareTimeout)
 		if not template or not template:IsA("Model") then error("ReplicatedStorage.Tutorial." .. Config.Tutorial.ArenaName .. " is missing or not a Model") end
@@ -969,7 +971,7 @@ PrepareTutorial = function(token: number)
 	debugTutorial(if record.Failure then "preparation failed" else "preparation ready")
 	if localArena then
 		local preloadJob = task.spawn(function()
-			local preloadOk, preloadFailure = pcall(function() ContentProvider:PreloadAsync({ localArena :: Model }) end)
+			local preloadOk, preloadFailure = pcall(function() Services.ContentProvider:PreloadAsync({ localArena :: Model }) end)
 			record.Preloaded = preloadOk
 			record.PreloadFailure = if preloadOk then nil else tostring(preloadFailure)
 		end)
@@ -1187,12 +1189,12 @@ updateCoachPlacement = function()
 	local position = UDim2.fromOffset(x, y)
 	if coachMoveTween then coachMoveTween:Cancel(); coachMoveTween = nil end
 	if Config.UI.Enabled == true and Config.UI.ReducedMotion ~= true and Config.Tutorial.Coach.MoveTime > 0 then
-		coachMoveTween = addTween(TweenService:Create(coachFrame, TweenInfo.new(Config.Tutorial.Coach.MoveTime, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), { Position = position }))
+		coachMoveTween = addTween(Services.TweenService:Create(coachFrame, TweenInfo.new(Config.Tutorial.Coach.MoveTime, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), { Position = position }))
 		coachMoveTween:Play()
 	else
 		coachFrame.Position = position
 	end
-	updateProgressDots()
+	TutorialController._updateProgressDots()
 end
 
 local function setNextButton(step: {[string]: any})
@@ -1205,7 +1207,7 @@ local function setNextButton(step: {[string]: any})
 	end
 end
 
-local function animateCoachStep()
+TutorialController._animateCoachStep = function()
 	if not coachFrame then return end
 	local reducedMotion = Config.UI.ReducedMotion == true or Config.UI.Enabled ~= true
 	local popTime = math.max(0, tonumber(Config.Tutorial.Transition.CoachPopTime) or 0.22)
@@ -1215,13 +1217,13 @@ local function animateCoachStep()
 	if coachScale then
 		coachScale.Scale = if reducedMotion then 1 else 0.92
 		if not reducedMotion and popTime > 0 then
-			local pop = addTween(TweenService:Create(coachScale, TweenInfo.new(popTime, Enum.EasingStyle.Back, Enum.EasingDirection.Out), { Scale = 1 }))
+			local pop = addTween(Services.TweenService:Create(coachScale, TweenInfo.new(popTime, Enum.EasingStyle.Back, Enum.EasingDirection.Out), { Scale = 1 }))
 			pop:Play()
 		end
 	end
 	local backgroundTime = if reducedMotion then fadeTime else math.min(popTime, fadeTime)
 	if backgroundTime > 0 then
-		local backgroundFade = addTween(TweenService:Create(coachFrame, TweenInfo.new(backgroundTime, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), { BackgroundTransparency = backgroundTarget }))
+		local backgroundFade = addTween(Services.TweenService:Create(coachFrame, TweenInfo.new(backgroundTime, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), { BackgroundTransparency = backgroundTarget }))
 		backgroundFade:Play()
 	else
 		coachFrame.BackgroundTransparency = backgroundTarget
@@ -1230,7 +1232,7 @@ end
 
 local function showCoachStep(step: {[string]: any}, index: number, stepCount: number)
 	cancelTweenList()
-	hideHint()
+	TutorialController._hideHint()
 	progressStepIndex = index
 	progressStepCount = stepCount
 	if coachFrame then
@@ -1251,7 +1253,7 @@ local function showCoachStep(step: {[string]: any}, index: number, stepCount: nu
 			coachBodyLabel.Text = body
 			local fadeTime = math.max(0, tonumber(Config.Tutorial.Transition.TextFadeTime) or 0.15)
 			if fadeTime > 0 then
-				local textFade = addTween(TweenService:Create(coachBodyLabel, TweenInfo.new(fadeTime, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), { TextTransparency = 0 }))
+				local textFade = addTween(Services.TweenService:Create(coachBodyLabel, TweenInfo.new(fadeTime, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), { TextTransparency = 0 }))
 				textFade:Play()
 			else
 				coachBodyLabel.TextTransparency = 0
@@ -1276,16 +1278,16 @@ local function showCoachStep(step: {[string]: any}, index: number, stepCount: nu
 		setInteractable(coachFrame, true)
 	end
 	enforceCoachLayer()
-	animateCoachStep()
+	TutorialController._animateCoachStep()
 	if step.advance == "next" and nextButton and uiAnimator and type(uiAnimator.Pulse) == "function" then pcall(uiAnimator.Pulse, nextButton) end
-	playSound("TutorialStep")
+	TutorialController._playSound("TutorialStep")
 	updateCoachPlacement()
-	updateProgressDots()
+	TutorialController._updateProgressDots()
 	local expectedStepToken = stepToken
 	task.defer(function()
-		if expectedStepToken == stepToken and currentStep == step then updateProgressDots() end
+		if expectedStepToken == stepToken and currentStep == step then TutorialController._updateProgressDots() end
 	end)
-	local camera = Workspace.CurrentCamera
+	local camera = Services.Workspace.CurrentCamera
 	if camera and not coachViewportConnection then
 		coachViewportConnection = camera:GetPropertyChangedSignal("ViewportSize"):Connect(function()
 			task.defer(updateCoachPlacement)
@@ -1297,7 +1299,7 @@ local function emitTutorialRoundStartOnce()
 	if roundStartEmitted then return end
 	roundStartEmitted = true
 	if not uiController or type(uiController.Emit) ~= "function" then error("UIController.Emit is unavailable for tutorial RoundStart") end
-	local introEndsAt = Workspace:GetServerTimeNow() + Config.Tutorial.IntroSeconds
+	local introEndsAt = Services.Workspace:GetServerTimeNow() + Config.Tutorial.IntroSeconds
 	local pickEndsAt = introEndsAt + Config.Tutorial.NoTimeout
 	local payload = {
 		round = 1,
@@ -1407,7 +1409,7 @@ local function runStepSideEffects(step: {[string]: any}, previousStep: {[string]
 					scrollIntoView(option)
 					return
 				end
-				RunService.Heartbeat:Wait()
+				Services.RunService.Heartbeat:Wait()
 				end
 			end)
 			task.delay(1, function()
@@ -1694,7 +1696,7 @@ local function finishExit(token: number, toastText: string?, wasRealAbort: boole
 	activeOptionOrder = {}
 	roundOptionsReady = false
 	TutorialSpotlight.Hide(true)
-	hideHint()
+	TutorialController._hideHint()
 	if progressFrame then progressFrame.Visible = false end
 	progressStepIndex = 0
 	progressStepCount = 0
@@ -1807,7 +1809,7 @@ local function onConfirmNo()
 		currentState = "Prompt"
 		setButtonEnabled(cancelButton, true)
 		if promptEndsAt then
-			local remaining = math.max(0, promptEndsAt - Workspace:GetServerTimeNow())
+			local remaining = math.max(0, promptEndsAt - Services.Workspace:GetServerTimeNow())
 			if remaining <= 0 then
 				finishPromptCountdown(flowToken)
 			elseif uiController and type(uiController.StartTimer) == "function" and titleLabel then
@@ -1974,9 +1976,9 @@ end
 
 local function renderPromptTickLater(endsAt: number, token: number)
 	if token ~= flowToken or not active or not promptActive or promptEndsAt ~= endsAt then return end
-	local remaining = math.max(0, endsAt - Workspace:GetServerTimeNow())
+	local remaining = math.max(0, endsAt - Services.Workspace:GetServerTimeNow())
 	if remaining <= 0 then return end
-	local now = Workspace:GetServerTimeNow()
+	local now = Services.Workspace:GetServerTimeNow()
 	local delaySeconds = math.max(0.025, math.min(remaining, math.floor(now) + 1 - now))
 	schedule(delaySeconds, token, function()
 		promptTick(endsAt, token)
@@ -1985,7 +1987,7 @@ end
 
 promptTick = function(endsAt: number, token: number)
 	if token ~= flowToken or not active or not promptActive or promptEndsAt ~= endsAt then return end
-	local remaining = math.max(0, endsAt - Workspace:GetServerTimeNow())
+	local remaining = math.max(0, endsAt - Services.Workspace:GetServerTimeNow())
 	updatePromptSeconds(math.ceil(remaining))
 	renderPromptTickLater(endsAt, token)
 end
@@ -2029,7 +2031,7 @@ local function startPrompt()
 	openPrompt()
 	if bindStepEventListener then bindStepEventListener(stepToken) end
 	local duration = math.max(0, Config.Tutorial.JoinCountdown)
-	local endsAt = Workspace:GetServerTimeNow() + duration
+	local endsAt = Services.Workspace:GetServerTimeNow() + duration
 	promptEndsAt = endsAt
 	animateProgressCountdown(duration)
 	beginPreparation()
@@ -2047,7 +2049,7 @@ local function startPrompt()
 	end
 end
 
-local function resolveGrowStyle(value: any, fallback: Enum.EasingStyle): Enum.EasingStyle
+TutorialController._resolveGrowStyle = function(value: any, fallback: Enum.EasingStyle): Enum.EasingStyle
 	local ok, result = pcall(function()
 		if typeof(value) == "EnumItem" then return value end
 		if type(value) == "string" then return Enum.EasingStyle[value] end
@@ -2057,7 +2059,7 @@ local function resolveGrowStyle(value: any, fallback: Enum.EasingStyle): Enum.Ea
 	return fallback
 end
 
-local function resolveGrowDirection(value: any, fallback: Enum.EasingDirection): Enum.EasingDirection
+TutorialController._resolveGrowDirection = function(value: any, fallback: Enum.EasingDirection): Enum.EasingDirection
 	local ok, result = pcall(function()
 		if typeof(value) == "EnumItem" then return value end
 		if type(value) == "string" then return Enum.EasingDirection[value] end
@@ -2067,10 +2069,10 @@ local function resolveGrowDirection(value: any, fallback: Enum.EasingDirection):
 	return fallback
 end
 
-local function growEased(alpha: number, style: Enum.EasingStyle, direction: Enum.EasingDirection): number
-	local ok, value = pcall(function() return TweenService:GetValue(alpha, style, direction) end)
+TutorialController._growEased = function(alpha: number, style: Enum.EasingStyle, direction: Enum.EasingDirection): number
+	local ok, value = pcall(function() return Services.TweenService:GetValue(alpha, style, direction) end)
 	if ok and type(value) == "number" then return value end
-	local fallbackOk, fallback = pcall(function() return TweenService:GetValue(alpha, Enum.EasingStyle.Quad, Enum.EasingDirection.Out) end)
+	local fallbackOk, fallback = pcall(function() return Services.TweenService:GetValue(alpha, Enum.EasingStyle.Quad, Enum.EasingDirection.Out) end)
 	return if fallbackOk and type(fallback) == "number" then fallback else alpha
 end
 
@@ -2084,7 +2086,7 @@ beginGrow = function(token: number)
 		exitTutorial("error", true, true)
 		return
 	end
-	cancelGrowAnimations()
+	TutorialController._cancelGrowAnimations()
 	growReady = false
 	if nextButton then setButtonEnabled(nextButton, false) end
 	growRunToken += 1
@@ -2093,8 +2095,8 @@ beginGrow = function(token: number)
 	local growTime = math.max(0, tonumber(Config.Pillars.GrowTime) or 0)
 	local minimumFraction = math.clamp(tonumber(Config.Pillars.GrowMinFraction) or 0, 0, 1)
 	local maxRound = math.max(1, tonumber(Config.Scoring.MaxRound) or 1)
-	local growStyle = resolveGrowStyle(Config.Pillars.GrowEasing, Enum.EasingStyle.Quad)
-	local growDirection = resolveGrowDirection(Config.Pillars.GrowDirection, Enum.EasingDirection.Out)
+	local growStyle = TutorialController._resolveGrowStyle(Config.Pillars.GrowEasing, Enum.EasingStyle.Quad)
+	local growDirection = TutorialController._resolveGrowDirection(Config.Pillars.GrowDirection, Enum.EasingDirection.Out)
 	local bounceConfig = Config.PillarFx and Config.PillarFx.Bounce or {}
 	local bounceTime = math.min(math.max(0, tonumber(bounceConfig.Time) or 0), math.max(0, (tonumber(Config.Timing.GrowHold) or 0) - 0.2))
 	local bounceHeight = math.max(0, tonumber(bounceConfig.Height) or 0)
@@ -2254,7 +2256,7 @@ beginGrow = function(token: number)
 		if state.Phase == "grow" then
 			state.Elapsed += dt
 			local alpha = if state.GrowDuration > 0 then math.clamp(state.Elapsed / state.GrowDuration, 0, 1) else 1
-			local eased = growEased(alpha, growStyle, growDirection)
+			local eased = TutorialController._growEased(alpha, growStyle, growDirection)
 			local height = state.StartHeight + (state.TargetHeight - state.StartHeight) * eased
 			setPillar(state, Vector3.new(state.BaseSize.X, height, state.BaseSize.Z))
 			if alpha >= 1 then beginLanding(state) end
@@ -2262,9 +2264,9 @@ beginGrow = function(token: number)
 		end
 		state.PhaseElapsed += dt
 		local alpha = if state.PhaseDuration > 0 then math.clamp(state.PhaseElapsed / state.PhaseDuration, 0, 1) else 1
-		local phaseStyle = if state.Phase == "settle" then resolveGrowStyle(bounceConfig.SettleEasing, Enum.EasingStyle.Quad) else resolveGrowStyle(bounceConfig.RiseEasing, Enum.EasingStyle.Quad)
+		local phaseStyle = if state.Phase == "settle" then TutorialController._resolveGrowStyle(bounceConfig.SettleEasing, Enum.EasingStyle.Quad) else TutorialController._resolveGrowStyle(bounceConfig.RiseEasing, Enum.EasingStyle.Quad)
 		local phaseDirection = if state.Phase == "settle" then Enum.EasingDirection.In else Enum.EasingDirection.Out
-		local eased = growEased(alpha, phaseStyle, phaseDirection)
+		local eased = TutorialController._growEased(alpha, phaseStyle, phaseDirection)
 		local fromSize = state.PhaseStart
 		local toSize = state.PhaseTarget
 		local sizeNow = fromSize:Lerp(toSize, eased)
@@ -2291,7 +2293,7 @@ beginGrow = function(token: number)
 	if outstanding == 0 then
 		finishGrow(false)
 	else
-		growConnections[#growConnections + 1] = RunService.Heartbeat:Connect(function(dt)
+		growConnections[#growConnections + 1] = Services.RunService.Heartbeat:Connect(function(dt)
 			if runToken ~= growRunToken or token ~= flowToken or not active or exiting then return end
 			for _, state in ipairs(states) do tickState(state, dt) end
 			if outstanding <= 0 then finishGrow(false) end
@@ -2325,7 +2327,7 @@ onTutorialSend = function(name: string, payload: any)
 		local card = cardsById[cardId]
 		uiController.Emit("RuleOptions", {
 			options = table.clone(activeOptionOrder),
-			endsAt = Workspace:GetServerTimeNow() + Config.Tutorial.NoTimeout,
+			endsAt = Services.Workspace:GetServerTimeNow() + Config.Tutorial.NoTimeout,
 			lockedCard = table.clone(card),
 		})
 		advanceToEvent("LockSent")
@@ -2353,7 +2355,7 @@ onTutorialSend = function(name: string, payload: any)
 			ruleText = tutorialData.RuleText,
 			correctOptionId = tutorialData.CorrectOptionId,
 			results = results,
-			endsAt = Workspace:GetServerTimeNow() + Config.Tutorial.NoTimeout,
+			endsAt = Services.Workspace:GetServerTimeNow() + Config.Tutorial.NoTimeout,
 		})
 		advanceToEvent("RuleSent")
 	end
@@ -2400,7 +2402,7 @@ local function initializeReferences(screenGui: ScreenGui): boolean
 	enforceCoachLayer()
 	setRootZ(confirmFrame, Config.Tutorial.ZIndex.Confirm)
 	setRootZ(fadeFrame, Config.Tutorial.ZIndex.Fade)
-	createCoachVisuals()
+	TutorialController._createCoachVisuals()
 	TutorialSpotlight.Init(gui)
 	for _, button in ipairs({ cancelButton, yesButton, noButton, nextButton, skipButton }) do
 		if button and uiAnimator and type(uiAnimator.BindButton) == "function" then uiAnimator.BindButton(button) end
@@ -2427,7 +2429,7 @@ local function initializeReferences(screenGui: ScreenGui): boolean
 		local clickedToken = stepToken
 		onSkipTutorial(clickedToken)
 	end))
-	table.insert(connections, UserInputService.InputBegan:Connect(onWrongClickInput))
+	table.insert(connections, Services.UserInputService.InputBegan:Connect(TutorialController._onWrongClickInput))
 	if coachFrame then
 		coachViewportConnection = nil
 	end
